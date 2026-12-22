@@ -41,6 +41,16 @@ function matchRoute(pathname) {
 
 let renderToken = 0;
 let cleanups = [];
+let enterTimer = 0;
+
+/** Replays the gentle page-entrance choreography on real navigations (not on in-view repaints). */
+function playEnter(root) {
+  root.classList.remove('view-enter');
+  void root.offsetWidth;
+  root.classList.add('view-enter');
+  clearTimeout(enterTimer);
+  enterTimer = setTimeout(() => root.classList.remove('view-enter'), 1200);
+}
 
 function notFoundHtml() {
   return `
@@ -70,6 +80,7 @@ async function render() {
   if (!matched) {
     delete document.body.dataset.role;
     root.innerHTML = notFoundHtml();
+    playEnter(root);
     return;
   }
   const { route, params } = matched;
@@ -104,6 +115,8 @@ async function render() {
     console.error('[examx] view failed', err);
     root.innerHTML = `<div class="exam-message-wrap"><div class="card exam-message"><h1 class="exam-message-title">Something went wrong</h1><p class="exam-message-text">${esc(err.message || 'Unexpected error')}</p><a class="btn btn-secondary" href="/" data-link>Back to home</a></div>${footerCredit()}</div>`;
   }
+  if (token !== renderToken) return;
+  playEnter(root);
 }
 
 async function doLogout() {

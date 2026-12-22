@@ -237,6 +237,15 @@ A small round button in the bottom-right corner opens the **ExamX Assistant** �
 
 Every page — landing, all three login screens, student/faculty/admin workspaces, the exam briefing/room/submitted screens, results and the not-found page — ends with a small muted footer: **“© ExamX — built by NIGHT”** (`footerCredit()` in `public/js/ui.js`, styled by `.site-foot`). The old "Online SA Examination"-style watermark tag has been removed.
 
+### Look & motion
+
+The interface uses a cool, natural palette — mist-blue surfaces, deep-ocean chrome, ocean-blue Admin / teal Faculty / berry Student accents — with organic shapes and gentle motion:
+
+- a slowly drifting soft-light backdrop (sky, mint, blush, lilac) with a faint paper grain overlay;
+- morphing organic blobs behind the landing hero and login aside, floating hero paper cards, and a gradient accent on the hero headline;
+- staggered page-entrance animations (`.view-enter` is added by the router on each real navigation, so in-view repaints such as student search don't replay it); modals, toasts and the assistant panel open with a spring easing; cards, buttons, inputs, nav items and the assistant button have soft hover/focus micro-interactions;
+- fully responsive to `prefers-reduced-motion: reduce`: drifting/floating animations stop, entrance animations and transitions collapse to instant, and smooth scrolling is turned off.
+
 ---
 
 ## Data model
