@@ -1,451 +1,865 @@
-# ExamX
+<div align="center">
 
-ExamX is a self-contained online essay examination platform with three roles — **Admin**, **Faculty** and **Student** — built on Node.js and **PostgreSQL**. Passwords are hashed with scrypt, sessions are server-side and cookie-based, the exam clock is server-authoritative, integrity monitoring auto-submits at the violation threshold, and grading is released to a whole class at once.
+# 🍃 ExamX
 
-There is **no public sign-up** and **no preset or default password anywhere in the code or database**: the Admin account is the fixed username `admin`, the Admin creates Faculty accounts, and Faculty enrol Students. **Every account — admin, each faculty member, each student — is created without a password; the very first sign-in of that account sets whatever password is entered as its permanent password, exactly once.** Afterwards the saved password is required and the first-sign-in step can never be reopened.
+### Online Essay Examination Platform
 
-A small floating **ExamX Assistant** chat is available to students and faculty for platform-usage help (never another user's answers, marks or private data; never exam answers or help during an active exam). Every page ends with the small footer credit “© ExamX — built by NIGHT”.
+**A secure, role-based platform for creating, conducting, monitoring, grading and publishing online examinations.**
+
+![Node.js](https://img.shields.io/badge/Node.js-22.5%2B-339933?style=for-the-badge&logo=node.js&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
+![Frontend](https://img.shields.io/badge/Frontend-Vanilla_JS-F7DF1E?style=for-the-badge&logo=javascript&logoColor=222)
+![Tests](https://img.shields.io/badge/API_Tests-41-2E8B57?style=for-the-badge)
+![E2E](https://img.shields.io/badge/Browser_E2E-36_Steps-8A2BE2?style=for-the-badge)
+
+[Overview](#-overview) · [Architecture](#-system-architecture) · [Features](#-features) · [Quick Start](#-quick-start) · [Deployment](#-deployment) · [Security](#-security-model)
+
+</div>
 
 ---
 
-## Quick start
+## 🟢 Overview
 
-Requires **Node.js 22.5 or newer**.
+ExamX is a self-contained online essay examination platform built with **Node.js** and **PostgreSQL**. It provides three separate workspaces:
 
-```bash
-npm install          # installs pg (managed PostgreSQL driver) and @electric-sql/pglite (embedded PostgreSQL)
-npm start            # → http://localhost:3000
+| Role | Responsibility |
+|---|---|
+| 🟥 **Admin** | Creates and manages faculty accounts and monitors institution-wide activity. |
+| 🟩 **Faculty** | Manages students, creates exams, reviews submissions, grades answers and releases results. |
+| 🟨 **Student** | Takes assigned exams, submits answers and views results after release. |
+
+### Core platform principles
+
+- **Secure account setup:** no public registration and no preset/default passwords.
+- **One-time password creation:** each account chooses its password on its first sign-in; the step cannot be reopened.
+- **Server-authoritative exams:** exam windows, deadlines, timers, violation thresholds and auto-submission are controlled by the server.
+- **Persistent data:** PostgreSQL stores accounts, exams, answers, marks, sessions and integrity logs.
+- **Class-wide result release:** faculty release all eligible results for an exam at once.
+- **Privacy-aware assistant:** the ExamX Assistant explains platform usage but does not disclose private records or provide exam answers.
+
+> Every page displays the footer credit: **© ExamX — built by NIGHT**.
+
+---
+
+## 🧭 Platform at a glance
+
+```mermaid
+flowchart TB
+    U["ExamX Web Platform"]
+    U --> A["🟥 Admin Workspace"]
+    U --> F["🟩 Faculty Workspace"]
+    U --> S["🟨 Student Workspace"]
+
+    A --> A1["Create faculty accounts"]
+    A --> A2["Activate / deactivate faculty"]
+    A --> A3["Institution-wide read-only oversight"]
+
+    F --> F1["Manage students"]
+    F --> F2["Create and publish exams"]
+    F --> F3["Review and grade submissions"]
+    F --> F4["Release class results"]
+
+    S --> S1["View eligible exams"]
+    S --> S2["Start / resume one attempt"]
+    S --> S3["Write and autosave answers"]
+    S --> S4["View released results"]
 ```
 
-With no `DATABASE_URL` configured, ExamX stores its data in an embedded PostgreSQL database (PGlite) under `data/pgdata` so you can run it locally with no setup. **For any real deployment, point `DATABASE_URL` at a managed PostgreSQL server** (see [Database](#database-postgresql)).
+---
 
-### First sign-in sets the password (runs once per account)
+## 🏗️ System architecture
 
-No account ever has a preset or hard-coded password — not the administrator, not faculty, not students.
+ExamX uses a lightweight JavaScript frontend and a Node.js backend. Both local hosting and Vercel use the same application request handler.
 
-- **Admin**: the one fixed administrator account is username **`admin`**, created at boot with `password_hash = NULL` and no email. Open `/admin/login`, enter username `admin` and the password you want, then confirm it. That password becomes the admin password permanently. The old `/admin/setup` wizard, setup codes and `meta` table no longer exist.
-- **Faculty**: when the Admin creates a faculty account (name + email only, no password is set or shown), the faculty member signs in at `/faculty/login` with their email; the first password they enter (confirmed) becomes their password.
-- **Students**: when faculty add a student (name, roll number, class/section, email — no password), the student signs in at `/student/login` with their email or roll number; the first password they enter (confirmed) becomes their password.
+```mermaid
+flowchart TB
+    B["🌐 Browser"]
+    FE["Frontend — public/<br/>Vanilla JavaScript ES Modules"]
+    API["HTTP Request Handler<br/>src/app.js + src/http.js"]
+    AUTH["Authentication & Role Guards<br/>src/auth.js"]
+    ROUTES["Role-specific API Routes"]
+    LOGIC["Exam & User Logic<br/>src/exams.js · src/users.js"]
+    BRIDGE["Database Bridge<br/>src/db-bridge.js"]
+    WORKER["Worker Thread<br/>src/db-worker.js"]
+    DB[("PostgreSQL Database")]
 
-How the one-time rule is enforced on the server (`POST /api/auth/:role/login`):
+    B <--> FE
+    FE <--> API
+    API --> AUTH
+    AUTH --> ROUTES
+    ROUTES --> LOGIC
+    LOGIC <--> BRIDGE
+    BRIDGE <--> WORKER
+    WORKER <--> DB
 
-- an account whose `password_hash` is `NULL` goes through the first-sign-in path: `409 PASSWORD_SETUP_REQUIRED` without a confirmation, `400 PASSWORD_MISMATCH` if the confirmation differs, `400 VALIDATION_ERROR` for passwords under 8 characters — nothing is saved until a valid password + confirmation arrives;
-- the password is saved with a guarded `UPDATE … WHERE password_hash IS NULL`, which flips `password_hash` from `NULL` to a salted scrypt hash and records `password_set_at`; a session is created in the same request and the response carries `first_login: true`;
-- from then on the account is a normal account: the saved password is required, wrong passwords answer `401 INVALID_CREDENTIALS`, and sending a confirmation does nothing. **Nothing in the application ever sets `password_hash` back to `NULL`**, and the old faculty "reset password" endpoint/button were removed — so there is no way to trigger "first login" again and replace the password;
-- deactivated faculty/students cannot claim a first sign-in (`403 ACCOUNT_DISABLED`) until reactivated;
-- passwords are only ever stored as salted scrypt hashes (`scrypt$16384$8$1$…`); nobody can read them back.
+    ROUTES --> ADMIN["Admin routes"]
+    ROUTES --> FAC["Faculty routes"]
+    ROUTES --> STUD["Student routes"]
+    ROUTES --> ASSIST["Assistant route"]
+```
 
-Operator recovery: `npm run admin:reset` writes a new password hash for username `admin` directly (generated strong password printed once, or `-- --password "…"`, optional `-- --name "…"`) and signs every administrator session out. It never clears a password, so it cannot reopen first sign-in either.
+### Runtime and database modes
 
-### Environment variables
+```mermaid
+flowchart TD
+    START["Start ExamX"] --> ENV{"DATABASE_URL configured?"}
+    ENV -- "Yes" --> MANAGED["Connect using pg<br/>Managed PostgreSQL"]
+    ENV -- "No" --> LOCAL{"Running on Vercel?"}
+    LOCAL -- "No" --> PGLITE["Use embedded PGlite<br/>data/pgdata or EXAMX_DB"]
+    LOCAL -- "Yes" --> ERROR["Return 503<br/>DATABASE_URL is required"]
+    MANAGED --> BOOT["Acquire PostgreSQL advisory lock"]
+    PGLITE --> BOOT
+    BOOT --> SCHEMA["Create / upgrade schema"]
+    SCHEMA --> ADMIN["Ensure fixed admin account exists"]
+    ADMIN --> READY["Application ready"]
+```
 
-| Variable                | Default                                    | Purpose |
-| ----------------------- | ------------------------------------------ | ------- |
-| `PORT`                  | `3000`                                     | HTTP port |
-| `HOST`                  | `127.0.0.1`                                | Bind address (`0.0.0.0` on most PaaS hosts) |
-| `DATABASE_URL`          | unset                                      | **Managed PostgreSQL connection string** (`postgres://user:pass@host/db?sslmode=require`). When set, all data lives in that database. |
-| `EXAMX_DB`              | `data/pgdata`                              | Local directory for the embedded PostgreSQL database (used only when `DATABASE_URL` is unset), or a `postgres://` URL |
-| `EXAMX_COOKIE_SECURE`   | unset                                      | Set to `1` when serving over HTTPS to add `Secure` to the session cookie |
-| `VERCEL`                | set by Vercel                              | Detected automatically on Vercel: without `DATABASE_URL` the function answers `503 SERVICE_UNAVAILABLE` with a configuration message instead of using the embedded database |
+| Environment | Database engine | Configuration |
+|---|---|---|
+| Local development / offline demo | Embedded PostgreSQL (PGlite) | Leave `DATABASE_URL` unset. Data is stored under `data/pgdata` or `EXAMX_DB`. |
+| Production deployment | Managed PostgreSQL | Set `DATABASE_URL` to a PostgreSQL connection string. |
+| Vercel | Managed PostgreSQL required | Set `DATABASE_URL`; Vercel does not use the embedded database fallback. |
 
-On Vercel only `DATABASE_URL` (required) and `EXAMX_COOKIE_SECURE=1` (recommended) need to be set; `PORT`, `HOST` and `EXAMX_DB` do not apply to the serverless function.
+Supported managed PostgreSQL providers include Neon, Supabase, Prisma Postgres, Amazon RDS/Aurora, Google Cloud SQL, Azure Database for PostgreSQL, Render Postgres, Railway, Fly Postgres and other PostgreSQL 13+ servers.
 
-### Scripts
+### Request lifecycle
 
-| Command               | What it does                                                              |
-| --------------------- | ------------------------------------------------------------------------- |
-| `npm start`           | Runs `node server.js`                                                     |
-| `npm run dev`         | `node --watch server.js` (restarts on change)                             |
-| `npm run admin:reset` | Rotates the admin password for username `admin` (prints a strong generated password once, or sets `-- --password …`) and signs admin sessions out; never reopens first sign-in |
-| `npm run db:import`   | One-time import of an old ExamX 1.0 SQLite database (`-- --from data/examx.db --to <dir|url>`) into PostgreSQL |
-| `npm test`            | API/integration test suite (`node --test tests/api.test.js`, 41 tests)  |
-| `npm run test:e2e`    | Full browser walkthrough with Playwright + Microsoft Edge (36 steps)    |
+```mermaid
+sequenceDiagram
+    participant User as Browser
+    participant App as ExamX Server
+    participant Auth as Auth / Role Guard
+    participant DB as PostgreSQL
 
-The E2E test resolves `playwright` via Node module resolution and launches the installed Edge (`channel: 'msedge'`); it needs Playwright available to the project or globally but does not add it as a project dependency.
+    User->>App: HTTP request
+    App->>App: Security headers and Origin checks
+    App->>Auth: Authenticate session
+    Auth->>DB: Validate session token hash
+    DB-->>Auth: Session and account
+    Auth-->>App: Authenticated role
+    App->>DB: Execute authorized operation
+    DB-->>App: Result
+    App-->>User: JSON response / page assets
+```
 
 ---
 
-## Database (PostgreSQL)
+## ✨ Features
 
-**All exam data — accounts, questions, answers, marks, comments, violation logs and sessions — lives in PostgreSQL tables.** ExamX never stores exam content in the browser or on a local device.
+### 🟥 Admin workspace
 
-ExamX runs the same code and the same schema on two PostgreSQL engines:
+- Sign in using the fixed username `admin`.
+- Set the administrator password during the first sign-in.
+- Create faculty accounts using name and email; no password is assigned by Admin.
+- View faculty accounts and live counts of enrolled students and created exams.
+- Deactivate or reactivate faculty accounts.
+- Deactivation immediately revokes the faculty member's active sessions and prevents first sign-in until reactivation.
+- View institution-wide classes, exams, exam windows, question counts, submissions, violation totals and result-release status.
+- View student accounts created under each faculty member.
+- Admin oversight is **read-only** for exams: Admin cannot create, edit, close or grade exams.
 
-| Situation | Engine | How |
-| --------- | ------ | --- |
-| **Deployment / production** | **Managed PostgreSQL** (any standard provider) | Set `DATABASE_URL` — the app connects with `pg` (node-postgres). Works with Neon, Supabase, Prisma Postgres, Amazon RDS / Aurora, Google Cloud SQL, Azure Database for PostgreSQL, Render Postgres, Railway, Fly Postgres, or any Postgres 13+ server. |
-| Local development, tests, offline demo | Embedded PostgreSQL (PGlite) | When `DATABASE_URL` is unset, the same PostgreSQL engine compiled to WebAssembly is stored in `data/pgdata` (or `EXAMX_DB`). No server to install. |
+### 🟩 Faculty workspace
 
-Because the database is a separate managed service reached over the network:
+**Student management**
+- Create students with name, roll number and class/section.
+- Add an email address; if omitted, it is auto-derived from the roll number.
+- Edit, deactivate and reactivate student accounts.
+- Students choose their own password during first sign-in.
+- Deactivation revokes active student sessions.
 
-- storage, backups, point-in-time recovery, replication and CPU/memory of the database **scale independently** of the website process — raising web traffic load never puts exam data at risk, and growing the database never requires resizing the web host;
-- the web process is stateless: you can move it between hosts, redeploy it, or run it on Vercel or a PaaS with an ephemeral filesystem (Render, Railway, Fly, App Runner …) without touching exam data;
-- use the provider's managed backups/snapshots (and its TLS — connection strings with `sslmode=require` are honoured; `verify-full` validates the server certificate).
+**Exam creation and management**
+- Set exam title, subject, class/section, start time, end time and duration.
+- Configure a violation threshold (default: `3`).
+- Add any number of essay questions and define maximum marks for each.
+- Choose a class/section already taught or enter a new one.
 
-Queries go through a small worker-thread bridge (`src/db-bridge.js` + `src/db-worker.js`) that keeps the app's synchronous data-access API and adds: `?` → `$n` placeholder translation, `RETURNING id` for inserts, `int8`/`numeric` → number parsing, and one automatic reconnect when a managed database closes an idle connection.
+**Exam lifecycle**
 
-Boot (schema creation, idempotent migrations and the fixed `admin` account) runs in one transaction holding a PostgreSQL advisory lock (`pg_advisory_xact_lock`). PostgreSQL's `CREATE TABLE IF NOT EXISTS` is not safe against concurrent sessions, and serverless platforms routinely cold-start several instances at the same moment; the lock lets the first instance create the schema while the others wait, then find everything already in place — no `pg_type` unique-index collisions on the first requests of a fresh deployment.
+```mermaid
+flowchart LR
+    D["📝 Draft"] -->|"Publish"| L["🟢 Live"]
+    L -->|"Close / window ends"| C["🔒 Closed"]
+    C -->|"All release conditions met"| R["📊 Results released"]
+```
 
-### Importing data from ExamX 1.0 (SQLite)
+- Draft exams are private and editable, including their questions.
+- Publishing makes an exam visible to students in its class/section.
+- Students can start only during the configured exam window.
+- Closing an exam locks and auto-submits every in-progress attempt with reason `exam_closed_by_faculty`.
+- Draft exams can be deleted; live and closed exams cannot.
 
-Earlier versions kept data in `data/examx.db`. To move it into PostgreSQL (local directory or `DATABASE_URL`):
+**Submission review and grading**
+- Review each submission's student, status, submission time, violation count and grading progress.
+- Inspect complete answers and timestamped violation logs.
+- Award marks per question, within the configured maximum, rounded to two decimal places.
+- Add an optional faculty comment to each answer.
+- Grading becomes locked after results are released.
+
+**Result release conditions**
+
+All conditions must be satisfied before the release action becomes available:
+
+1. The exam is **closed**.
+2. At least one submission exists.
+3. No attempt remains in progress.
+4. Every answer in every submission has marks.
+
+Results and comments become visible to all students of that exam at once. Release is final and cannot be undone.
+
+### 🟨 Student workspace
+
+- View only non-draft exams created by the student's own faculty member for their class/section.
+- Exam status is shown as **Open now**, **Not yet open** or **Closed**.
+- One attempt is allowed per exam.
+- Reloading or reopening the page resumes the same in-progress attempt with saved answers and the original deadline.
+- View results only after faculty release.
+
+### 🧪 Student exam flow
+
+```mermaid
+flowchart TD
+    LOGIN["Student signs in"] --> LIST["View My Exams"]
+    LIST --> CHECK{"Exam is live<br/>and inside its window?"}
+    CHECK -- "No" --> WAIT["Wait until exam opens"]
+    WAIT --> LIST
+    CHECK -- "Yes" --> START["Start or resume attempt"]
+    START --> ROOM["Exam room"]
+    ROOM --> SAVE["Answers autosave"]
+    SAVE --> MONITOR["Server checks time and violations"]
+    MONITOR --> DECISION{"Submit condition reached?"}
+    DECISION -- "No" --> ROOM
+    DECISION -- "Yes" --> SUBMIT["Submit / auto-submit"]
+    SUBMIT --> HIDDEN["Wait for faculty grading and release"]
+    HIDDEN --> RESULT["View marks and comments"]
+```
+
+**Exam room behaviour**
+- Countdown is synchronized with server time using the `X-Server-Time` response header.
+- Answers autosave approximately every 20 seconds and on submit/page leave using `keepalive` fetch.
+- A heartbeat keeps the attempt alive even when the student has not edited an answer.
+- Copy, cut, paste, right-click and drag-and-drop are disabled in the answer area.
+- Paste attempts are logged as violations.
+- Tab switches and loss of window focus are logged with timestamps.
+- Reloading or closing the page does not count as a violation; the attempt resumes.
+- Reaching the violation threshold immediately auto-submits the attempt.
+- Auto-submit also occurs when the personal timer expires or the exam window closes, whichever comes first.
+- The server sweeps overdue attempts on every API request, so a closed browser does not prevent server-side auto-submission.
+- Manual submission requires confirmation.
+
+### 🔔 Exam notifications
+
+While a student is signed in, ExamX polls `GET /api/student/notifications` every 15 seconds.
+
+| Alert | When it is sent |
+|---|---|
+| **Exam started** | Once when the exam window opens, if the student has not started the exam. |
+| **Ending soon** | Once, 30 minutes before the exam window closes, for students with an attempt still in progress. |
+
+- Alerts appear as in-app toasts.
+- Native browser notifications are also used when the student grants permission.
+- Each alert is delivered once per student, per exam and per alert type.
+- Notification records are persisted in `student_notifications`.
+- Students from other sections do not receive the alert.
+- A student who has already submitted receives neither alert.
+- Polling stops on logout, session expiry or when a non-student route renders.
+
+### 💬 ExamX Assistant
+
+A small floating help chat is available to **students and faculty**. It is not shown to Admin and is hidden inside the student exam room.
+
+The assistant can explain:
+- Signing in and setting a first-time password.
+- Starting or resuming an exam.
+- Autosave, timers, violations and auto-submission.
+- Submitting answers and viewing released results.
+- Creating, publishing and closing exams.
+- Adding students, grading and releasing results.
+- Platform navigation.
+
+**Assistant boundaries**
+- Uses a fixed offline knowledge base and deterministic intent matching.
+- Does not receive a database handle or user records.
+- Refuses requests for other users' answers, marks, passwords or private information.
+- Refuses exam answers, essay writing and subject tutoring.
+- Declines every chat request while a student has an active exam attempt.
+- Requires a signed-in student or faculty session.
+- Validates messages to 1–1000 characters and rate-limits to 30 questions per minute per user.
+
+### 🎨 Interface and visual design
+
+ExamX uses a natural, earthy visual palette:
+
+| Area | Accent |
+|---|---|
+| Shared interface | Warm linen, ivory paper and deep forest green |
+| Admin | Terracotta |
+| Faculty | Forest green |
+| Student | Golden ochre |
+
+Other interface details:
+- Leaf-mark ExamX logo across the landing page, app sidebar, boot screen, exam room and favicon.
+- Soft-light background with sage, sand, amber and clay tones.
+- Organic shapes, floating cards and subtle page transitions.
+- Hover and focus micro-interactions for cards, buttons, inputs and navigation.
+- Responsive layout.
+- Respects `prefers-reduced-motion: reduce` by stopping decorative movement and reducing transitions.
+
+---
+
+## 🔐 Account creation and first sign-in
+
+There is **no public sign-up** and **no preset or default password** anywhere in the application or database.
+
+| Account | Created by | First sign-in identifier |
+|---|---|---|
+| Admin | Created automatically at boot | Username `admin` |
+| Faculty | Admin | Email |
+| Student | Faculty | Email or roll number |
+
+### One-time password setup
+
+Every account is created with `password_hash = NULL`. On the first sign-in, the account holder enters and confirms a password. That password is saved as a salted scrypt hash.
+
+```mermaid
+flowchart TD
+    A["Account created<br/>password_hash = NULL"] --> B["User opens role login"]
+    B --> C["Enter new password"]
+    C --> D{"Confirmation supplied?"}
+    D -- "No" --> E["409 PASSWORD_SETUP_REQUIRED"]
+    D -- "Yes" --> F{"Passwords match<br/>and meet validation?"}
+    F -- "No" --> G["400 validation / mismatch error"]
+    F -- "Yes" --> H["Guarded UPDATE<br/>WHERE password_hash IS NULL"]
+    H --> I["Save salted scrypt hash<br/>and password_set_at"]
+    I --> J["Create session"]
+    J --> K["Normal sign-in from now on"]
+```
+
+Rules:
+- Password length is 8–128 characters.
+- A mismatch returns `400 PASSWORD_MISMATCH`.
+- Missing confirmation returns `409 PASSWORD_SETUP_REQUIRED`.
+- Invalid or too-short passwords return `400 VALIDATION_ERROR`.
+- The guarded update saves the password only while `password_hash IS NULL`.
+- A set password is never changed by the first-sign-in flow.
+- Deactivated faculty/students cannot claim first sign-in until reactivated.
+- Passwords cannot be read back.
+
+**Admin recovery:** `npm run admin:reset` writes a new password hash for the fixed `admin` account and signs out all administrator sessions. It never clears the password hash or reopens first sign-in.
+
+---
+
+## 🚀 Quick start
+
+### Requirements
+
+- **Node.js 22.5 or newer**
+- npm
+- No local PostgreSQL installation is needed for local development because ExamX can use embedded PGlite.
+
+### Install and run
 
 ```bash
+# 1. Install dependencies
+npm install
+
+# 2. Start ExamX
+npm start
+
+# 3. Open the application
+# http://localhost:3000
+```
+
+When `DATABASE_URL` is not configured, local data is stored in `data/pgdata`.
+
+> **Production note:** For a real deployment, configure `DATABASE_URL` to use managed PostgreSQL. Do not rely on an embedded database on hosts with ephemeral filesystems.
+
+### Available scripts
+
+| Command | Purpose |
+|---|---|
+| `npm start` | Starts `node server.js`. |
+| `npm run dev` | Starts with `node --watch server.js`. |
+| `npm run admin:reset` | Rotates the admin password and signs out admin sessions. |
+| `npm run db:import` | Imports an older ExamX 1.0 SQLite database into PostgreSQL. |
+| `npm test` | Runs the API/integration test suite (41 tests). |
+| `npm run test:e2e` | Runs the Playwright + Microsoft Edge browser walkthrough (36 steps). |
+
+The E2E test resolves Playwright through Node module resolution and launches installed Microsoft Edge using `channel: 'msedge'`. Playwright must be available to the project or globally; it is not added as a project dependency by this command.
+
+---
+
+## ⚙️ Environment variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `3000` | HTTP port. |
+| `HOST` | `127.0.0.1` | Bind address. Use `0.0.0.0` on most PaaS hosts. |
+| `DATABASE_URL` | Unset | Managed PostgreSQL connection string, e.g. `postgres://user:pass@host/db?sslmode=require`. |
+| `EXAMX_DB` | `data/pgdata` | Local embedded database directory when `DATABASE_URL` is unset, or a PostgreSQL URL. |
+| `EXAMX_COOKIE_SECURE` | Unset | Set to `1` when serving over HTTPS to add the `Secure` cookie attribute. |
+| `VERCEL` | Set by Vercel | Automatically detected. Vercel returns `503 SERVICE_UNAVAILABLE` if `DATABASE_URL` is missing. |
+
+**Vercel configuration:** set `DATABASE_URL` (required) and `EXAMX_COOKIE_SECURE=1` (recommended). `PORT`, `HOST` and `EXAMX_DB` do not apply to the serverless function.
+
+---
+
+## 🗄️ Database — PostgreSQL
+
+All application data is stored in PostgreSQL tables, including:
+- Accounts and password hashes.
+- Exams and questions.
+- Submissions and answers.
+- Marks and faculty comments.
+- Violation logs and student notifications.
+- Server-side sessions.
+
+ExamX uses the same application code and schema with managed PostgreSQL and embedded PGlite.
+
+### Why managed PostgreSQL in production?
+
+- Database storage, backups, recovery, replication and compute scale independently from the web service.
+- The web process can be redeployed or moved without moving exam data.
+- The web service can run on platforms with ephemeral filesystems.
+- Provider-managed backups and snapshots can protect persistent data.
+- TLS is supported through PostgreSQL connection strings using `sslmode=require`; `verify-full` validates the server certificate.
+
+### Database worker bridge
+
+Database access passes through:
+- `src/db-bridge.js` — synchronous main-thread API over a worker.
+- `src/db-worker.js` — worker-thread database driver.
+
+The bridge handles `?` to `$n` placeholder translation, `RETURNING id` for inserts, `int8`/`numeric` parsing and one automatic reconnect when a managed database closes an idle connection.
+
+### Safe database boot
+
+Schema creation, idempotent migrations and the fixed `admin` account are initialized inside a transaction protected by a PostgreSQL advisory lock (`pg_advisory_xact_lock`). This coordinates simultaneous startup instances and avoids concurrent schema-creation collisions.
+
+### Import an ExamX 1.0 SQLite database
+
+```bash
+# Import to a local PostgreSQL/PGlite directory
 npm run db:import -- --from data/examx.db --to data/pgdata
-# or, into a managed database:
+
+# Import into a managed PostgreSQL database
 DATABASE_URL='postgres://…' npm run db:import -- --from data/examx.db
 ```
 
-The import keeps every id, copies admins, faculty, students, exams, questions, submissions, answers and the violation log, and advances the id sequences. Imported administrators keep their existing passwords and the first one becomes the fixed username `admin`; the boot placeholder admin is replaced. It refuses to run against a database that already contains accounts or exams. Active sign-in sessions are not copied — users sign in again.
+The import:
+- Preserves existing IDs.
+- Copies admins, faculty, students, exams, questions, submissions, answers and violation logs.
+- Advances ID sequences.
+- Preserves imported administrator passwords; the first imported administrator becomes username `admin`.
+- Refuses to run if the target database already contains accounts or exams.
+- Does not copy active sessions; users must sign in again.
 
 ---
 
-## Where the files and data live
+## 🧱 Data model
 
-| What | Where |
-| --- | --- |
-| Server entry point | `server.js` (local / Render / VPS) |
-| Vercel serverless entry | `api/index.js` (one function for API + static), `vercel.json` (routes + function config), `.vercelignore` |
-| Backend (API, auth, routes, database schema) | `src/` — `app.js`, `http.js`, `auth.js`, `crypto.js`, `db.js`, `db-bridge.js`, `db-worker.js`, `assistant.js`, `exams.js`, `util.js`, `users.js`, `static.js`, `routes/` |
-| Front-end (vanilla ES modules, no build step) | `public/` — `index.html`, `favicon.svg`, `css/styles.css`, `js/` (`main.js`, `api.js`, `core.js`, `ui.js`, `assistant.js`, `views/`) |
-| Admin reset / recovery tool | `scripts/reset-admin.js` (`npm run admin:reset`) |
-| SQLite → PostgreSQL import | `scripts/import-sqlite.js` (`npm run db:import`) |
-| Hosting examples | `vercel.json` + `api/index.js` (Vercel), `render.yaml` (Render Blueprint: web service + PostgreSQL), `deploy/examx.service` (systemd), `deploy/Caddyfile` (reverse proxy + HTTPS) |
-| Tests | `tests/api.test.js`, `tests/browser.e2e.mjs`, generated screenshots in `tests/screenshots/` |
-| License | `LICENSE` — proprietary, **All rights reserved**; no use without written permission (`package.json`: `"license": "SEE LICENSE IN LICENSE"`) |
-| **Database — all live data** | **Managed PostgreSQL via `DATABASE_URL`** in any deployment. Without `DATABASE_URL`, a local embedded PostgreSQL database in `data/pgdata/` (override with `EXAMX_DB`). Both are excluded from git. |
+All IDs use `SERIAL`. Datetimes are stored as ISO-8601 UTC strings. Email uniqueness is case-insensitive through `lower(email)` unique indexes.
 
-There are no uploads or other external services. The `data/` folder is excluded from git, as is `.env`-style runtime state.
+| Table | Purpose |
+|---|---|
+| `admins` | Fixed `admin` username, name, optional email, password hash and password-set timestamp. |
+| `faculty` | Faculty identity, email, password state, active status and creating admin. |
+| `students` | Faculty ownership, name, roll number, email, password state, class/section and active status. |
+| `exams` | Exam details, schedule, duration, violation threshold, lifecycle status and release timestamps. |
+| `exam_questions` | Question text, order and maximum marks. |
+| `exam_submissions` | One attempt per student/exam, deadline, status, submission details and violation count. |
+| `submission_answers` | Student answers, awarded marks, faculty comments and update time. |
+| `violation_log` | Timestamped `tab_switch`, `window_blur` and `paste_attempt` records. |
+| `student_notifications` | Exam-started and ending-soon alerts, unique per student/exam/type. |
+| `sessions` | Hashed session token, user type, user ID, creation and expiry timestamps. |
+
+Additional database rules:
+- Student roll numbers are unique within a faculty member.
+- Faculty and student emails are globally unique, case-insensitively.
+- Deleting a draft exam cascades to its questions.
+- Submissions and answers cascade with their parent rows.
+- Notification rows cascade with their student and exam.
+- Existing databases are upgraded at boot using idempotent migrations.
 
 ---
 
-## Putting it on GitHub
+## 🗂️ Project structure
 
-The project is initialised as a git repository on `main`. `.gitignore` excludes the database (`data/`), runtime state (`.zwork/`), test screenshots and logs, so **no password hashes, student data or exam content are committed** — only code.
+```text
+ExamX/
+│
+├── api/
+│   └── index.js                 # Vercel serverless entry point
+│
+├── deploy/
+│   ├── examx.service            # systemd service example
+│   └── Caddyfile                # Reverse proxy and HTTPS example
+│
+├── public/
+│   ├── index.html               # Frontend HTML shell
+│   ├── favicon.svg              # ExamX leaf icon
+│   ├── css/
+│   │   └── styles.css           # Interface styling
+│   └── js/
+│       ├── main.js              # History router and auth guards
+│       ├── api.js               # Fetch wrapper and server-time offset
+│       ├── core.js              # Shared state and utilities
+│       ├── ui.js                # Components, shell, modals and footer
+│       ├── assistant.js         # Floating assistant widget
+│       ├── notifications.js     # Student notification poller
+│       └── views/               # Role pages, exam room and results
+│
+├── scripts/
+│   ├── reset-admin.js           # Admin password recovery
+│   └── import-sqlite.js         # SQLite to PostgreSQL import
+│
+├── src/
+│   ├── app.js                   # Request pipeline and security checks
+│   ├── http.js                  # Router, body and cookie parsing
+│   ├── auth.js                  # Sessions and role authentication
+│   ├── crypto.js                # scrypt and token utilities
+│   ├── db.js                    # Schema, migrations and DB selection
+│   ├── db-bridge.js             # Main-thread database bridge
+│   ├── db-worker.js             # PostgreSQL / PGlite worker
+│   ├── assistant.js              # Offline assistant knowledge base
+│   ├── exams.js                 # Exam lifecycle and deadline sweeps
+│   ├── users.js                 # User uniqueness helpers
+│   ├── util.js                  # Validation and shared utilities
+│   ├── static.js                # Static files and SPA fallback
+│   └── routes/
+│       ├── auth.js              # Login, logout and current user
+│       ├── admin.js             # Faculty administration
+│       ├── faculty.js           # Students, exams and grading
+│       ├── student.js           # Attempts, answers and results
+│       └── assistant.js         # Assistant API
+│
+├── tests/
+│   ├── api.test.js              # 41 API/integration tests
+│   ├── browser.e2e.mjs          # 36-step browser walkthrough
+│   └── screenshots/             # Generated E2E screenshots
+│
+├── data/                        # Local database (git-ignored)
+├── server.js                    # Local / Render / VPS entry point
+├── vercel.json                  # Vercel routing and function config
+├── .vercelignore                # Vercel upload exclusions
+├── render.yaml                  # Render Blueprint
+├── package.json                 # Dependencies and npm scripts
+├── .gitignore                   # Runtime and secret exclusions
+├── LICENSE                      # Proprietary license
+└── README.md                    # Project documentation
+```
 
-To publish it, create an empty repository on GitHub (no README, no .gitignore) and push:
+---
+
+## ☁️ Deployment
+
+ExamX supports Vercel, Render and a Linux VPS. In every production deployment, configure a persistent PostgreSQL database through `DATABASE_URL`.
+
+### Option A — Vercel
+
+The repository includes `api/index.js`, `vercel.json` and `.vercelignore`.
+
+**Deployment steps**
+
+1. Create a managed PostgreSQL database, for example with Neon, Supabase or a Vercel Marketplace integration.
+2. Copy the database connection string.
+3. Open [Vercel New Project](https://vercel.com/new) and import the ExamX GitHub repository.
+4. Choose **Other** as the Framework Preset. Keep the default build, output and install settings.
+5. Add these environment variables:
+
+   | Variable | Value |
+   |---|---|
+   | `DATABASE_URL` | Your PostgreSQL connection string |
+   | `EXAMX_COOKIE_SECURE` | `1` |
+
+6. Deploy the project.
+7. Open `https://<project>.vercel.app/admin/login`.
+8. Sign in as `admin` and set the administrator password during the first sign-in.
+9. Create faculty accounts.
+
+**CLI deployment**
+
+```bash
+npm install -g vercel
+vercel login
+vercel env add DATABASE_URL production
+vercel env add EXAMX_COOKIE_SECURE production
+# Enter 1 for EXAMX_COOKIE_SECURE
+vercel --prod
+```
+
+**Vercel notes**
+- `DATABASE_URL` is mandatory. Without it, the function returns `503 SERVICE_UNAVAILABLE`.
+- Schema and the fixed admin account are initialized automatically on the first request.
+- Sessions are stored in PostgreSQL and survive cold starts and redeployments.
+- Login rate limiting is per function instance (best effort).
+- The first request after an idle period may take longer due to a cold start.
+- Function configuration is in `vercel.json`; the Node.js requirement is `>=22.5` in `package.json`.
+- The default function region is `iad1`; choose a region close to the database/users where appropriate.
+
+### Option B — Render
+
+The repository contains `render.yaml`, a Blueprint that provisions the web service and PostgreSQL database.
+
+**Blueprint deployment**
+
+1. Sign in at [Render Dashboard](https://dashboard.render.com).
+2. Select **New + → Blueprint**.
+3. Connect and select the ExamX repository.
+4. Review the web service `examx` and database `examx-db`.
+5. Select **Apply**.
+6. Wait for the web service to deploy.
+7. Open `https://<your-service>.onrender.com/admin/login`.
+8. Sign in as `admin` and set the password on first sign-in.
+
+**Manual deployment**
+
+1. Create a PostgreSQL database in Render and copy its Internal Database URL (preferred when both services are in the same region) or External Database URL.
+2. Create a **Web Service** and connect the ExamX repository.
+3. Configure:
+
+   | Setting | Value |
+   |---|---|
+   | Runtime | Node |
+   | Node version | 24 |
+   | Build command | `npm install` |
+   | Start command | `npm start` |
+   | Health check path | `/` |
+
+4. Add environment variables:
+
+   | Variable | Value |
+   |---|---|
+   | `DATABASE_URL` | Render PostgreSQL URL |
+   | `HOST` | `0.0.0.0` |
+   | `EXAMX_COOKIE_SECURE` | `1` |
+   | `NODE_VERSION` | `24` (optional if already selected) |
+
+5. Deploy and open `/admin/login` on the generated service URL.
+
+**Render notes**
+- The web service filesystem is ephemeral; persistent managed PostgreSQL is required.
+- Free instances may sleep after inactivity, so the first request can take a few seconds to wake.
+- Render plan availability and free-tier terms can change. If free PostgreSQL is unavailable, use an available plan or an external free PostgreSQL provider.
+- Keep one web instance because in-memory session-related rate-limit state assumes a single process.
+- No frontend build step is required; `public/` is served as-is.
+
+### Option C — Linux VPS with systemd and Caddy
+
+Use an Ubuntu/Debian VPS with a domain pointed to the server. Managed PostgreSQL is recommended. A local PostgreSQL installation is also possible. For a single-machine trial, the embedded database can be stored at `/var/lib/examx/pgdata`.
+
+```bash
+# 1. Install Node.js 24
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt-get install -y nodejs
+
+# 2. Create the service account and folders
+sudo useradd --system --home-dir /opt/examx --shell /usr/sbin/nologin examx
+sudo mkdir -p /opt/examx /var/lib/examx
+sudo chown -R examx:examx /opt/examx /var/lib/examx
+
+# 3. Place the project in /opt/examx and install production dependencies
+cd /opt/examx
+sudo -u examx npm install --omit=dev
+
+# 4. Install the systemd unit
+sudo cp /opt/examx/deploy/examx.service /etc/systemd/system/examx.service
+
+# 5. Put DATABASE_URL in /etc/examx.env
+#    Make the file root-owned with permissions 600,
+#    and reference it from the service unit.
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now examx
+
+# 6. Check service logs
+journalctl -u examx -n 60
+```
+
+Then configure Caddy. Edit the domain in the Caddyfile before reloading:
+
+```bash
+sudo cp /opt/examx/deploy/Caddyfile /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+```
+
+Open ports **80 and 443** in the firewall. Keep the application port `3000` bound to localhost.
+
+### Production deployment checklist
+
+- [ ] HTTPS is enabled through the hosting platform or Caddy.
+- [ ] `EXAMX_COOKIE_SECURE=1` is set.
+- [ ] `DATABASE_URL` points to persistent managed PostgreSQL.
+- [ ] Database backups are enabled.
+- [ ] PostgreSQL TLS is enabled (`sslmode=require` or stronger).
+- [ ] Admin signs in once and sets the permanent password.
+- [ ] Only one web instance is used on Render/VPS.
+- [ ] The `data/` directory is not uploaded or committed.
+- [ ] No credentials or real passwords are committed to Git.
+
+---
+
+## 🛡️ Security model
+
+| Area | Protection |
+|---|---|
+| Password storage | Salted scrypt hashes; passwords are never stored in plaintext. |
+| Sessions | Random 256-bit tokens; only SHA-256 token hashes are stored in PostgreSQL. |
+| Cookies | `HttpOnly`, `SameSite=Lax`, 24-hour expiry and optional `Secure`. |
+| Role access | Server-side `requireRole('admin' | 'faculty' | 'student')`. |
+| Faculty ownership | Faculty routes verify ownership of the student/exam being accessed. |
+| Login protection | In-memory rate limit: 8 failures per 10 minutes per role, identifier and IP. |
+| Origin checks | Mutating requests with a foreign `Origin` are rejected with `403 BAD_ORIGIN`. |
+| Browser headers | CSP, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: same-origin`. |
+| Database transport | Use TLS with `sslmode=require` or `verify-full`. |
+| Exam authority | Server decides deadlines, windows, attempts, thresholds, release and auto-submit. |
+| Assistant privacy | Fixed offline knowledge base; no access to user records or exam answers. |
+
+### Session details
+
+- Session tokens are random 256-bit values.
+- Only SHA-256 hashes of tokens are stored in the database.
+- The browser receives an `HttpOnly`, `SameSite=Lax` cookie named `examx_sid`.
+- Sessions expire after 24 hours.
+- `EXAMX_COOKIE_SECURE=1` adds the `Secure` cookie attribute.
+- Logout deletes the session row.
+- Deactivating an account revokes that user's sessions immediately.
+
+### Server-authoritative exam integrity
+
+The browser displays the countdown, but the server decides whether an attempt is still valid.
+
+- The personal deadline is `min(started_at + duration_minutes, exam.end_at)`.
+- The server sweeps overdue attempts on every API request.
+- A client-reported timeout is accepted as `time_limit` only within 2 seconds of the server-computed deadline.
+- A faculty-closed exam locks active attempts with `exam_closed_by_faculty`.
+
+---
+
+## 📏 Important rule interpretations
+
+| Rule | Behaviour |
+|---|---|
+| Personal deadline | `min(started_at + duration_minutes, exam.end_at)`. |
+| One attempt | Unique `(exam_id, student_id)` pair. A completed attempt cannot restart. |
+| Resume | An in-progress attempt returns the same saved answers and deadline. |
+| Tab switch | `document.hidden`, debounced by 300 ms. |
+| Window focus loss | `window_blur`, debounced by 260 ms. |
+| Paste | Blocked and logged as a violation. |
+| Copy / cut / right-click / drop | Blocked, but not counted as violations. |
+| Violation threshold | Reaching the configured threshold auto-submits the attempt. |
+| Result release | Requires closed exam, at least one submission, no in-progress attempt and all answers marked. |
+| After release | Grading is locked and release cannot be undone. |
+| No attempt | A student who never attempted an exam sees no result and does not block release. |
+| Exam visibility | Only non-draft exams belonging to the student's faculty and class/section are visible. |
+
+### Validation limits
+
+- Marks: `0` to the question's `max_marks`, rounded to two decimal places.
+- Faculty comments: maximum 2,000 characters.
+- Answers: maximum 50,000 characters.
+- First-sign-in passwords: 8–128 characters.
+- Emails: valid format and globally unique, case-insensitively.
+- Violation threshold: at least `1`.
+
+---
+
+## 🧪 Testing and verification
+
+### Run tests
+
+```bash
+# API and integration tests
+npm test
+
+# Browser end-to-end walkthrough
+npm run test:e2e
+```
+
+| Suite | Scope |
+|---|---|
+| API/integration | 41 tests using an in-memory PostgreSQL/PGlite instance and an injectable clock. |
+| Browser E2E | 36-step walkthrough using Playwright and Microsoft Edge. |
+
+The API suite covers authentication, first-sign-in rules, role protection, account management, exam lifecycle, one-attempt behaviour, answer autosave, violations, auto-submission, grading, release blockers, notifications, assistant restrictions, Vercel request handling and PostgreSQL schema availability.
+
+The browser E2E walkthrough covers the complete Admin → Faculty → Student journey, including account setup, exam creation, student attempts, integrity events, grading, result release, assistant privacy checks, role guards, footer credit and fresh-deployment behaviour.
+
+Additional development checks documented for the project include:
+- Managed PostgreSQL driver path exercised against a PostgreSQL wire-protocol server (`pglite-server`).
+- Vercel bundle traced into an isolated directory and checked through the same handler flow.
+
+> Test counts and development verification above describe the project documentation. Run the commands in the current environment to confirm the present checkout.
+
+---
+
+## 🐙 GitHub
+
+The project is initialized as a Git repository on `main`. `.gitignore` excludes the database (`data/`), runtime state (`.zwork/`), test screenshots and logs.
+
+### Push to GitHub
+
+1. Create an empty repository on GitHub. Do not initialize it with a README or `.gitignore`.
+2. Add the remote and push:
 
 ```bash
 git remote add origin https://github.com/<your-username>/<repo-name>.git
 git push -u origin main
 ```
 
-Never commit a `DATABASE_URL` with credentials or a file containing real passwords. Nothing in the source code contains an administrator password.
+**Never commit:**
+- `DATABASE_URL` values containing credentials.
+- `.env` files or other secret configuration.
+- Files containing real passwords.
+- Local database contents, student data or exam content.
 
 ---
 
-## Hosting
+## 📁 Important file locations
 
-ExamX is a Node.js web app plus a PostgreSQL database. Locally it runs as one long-running process (`server.js`); on Vercel the same code runs as a single serverless Node function (`api/index.js`). With `DATABASE_URL` pointing at a managed PostgreSQL service, the web side keeps no data of its own — no persistent disk is required.
+| Purpose | File / directory |
+|---|---|
+| Local / Render / VPS entry point | `server.js` |
+| Vercel serverless entry | `api/index.js` |
+| Vercel routing and function config | `vercel.json` |
+| Backend and API | `src/` |
+| Frontend | `public/` |
+| Admin password recovery | `scripts/reset-admin.js` |
+| SQLite import | `scripts/import-sqlite.js` |
+| Render Blueprint | `render.yaml` |
+| VPS service | `deploy/examx.service` |
+| Reverse proxy / HTTPS | `deploy/Caddyfile` |
+| API tests | `tests/api.test.js` |
+| Browser E2E | `tests/browser.e2e.mjs` |
+| Database data | `data/` (local only; git-ignored) |
 
-### Option A — Vercel (recommended; ships with `vercel.json` + `api/index.js`)
+There are no file uploads or other external services in the documented application. The `data/` directory and `.env`-style runtime state are excluded from Git.
 
-The repository is ready to deploy on [Vercel](https://vercel.com):
+---
 
-- `api/index.js` is the single Vercel Function. It forwards every request to the same handler `server.js` serves locally, so routing, cookies, security headers, SPA fallback and static files behave identically.
-- `vercel.json` routes all paths to that function and restores the original request path (`transforms: request.path`), so `/api/...` routes and page URLs arrive unchanged. `public/**` is bundled into the function (`includeFiles`); local data and tests stay out (`excludeFiles` and `.vercelignore`).
-- The database must be **managed PostgreSQL** (Vercel has no persistent disk): Neon, Supabase, Prisma Postgres or any Postgres 13+ server. Set its connection string as `DATABASE_URL` — a pooled endpoint (e.g. Neon's `-pooler` host) works as-is.
+## 📜 License
 
-**Deploy from the dashboard (GitHub):**
+**Proprietary — All rights reserved.**
 
-1. Create a PostgreSQL database and copy its connection string — for example [Neon](https://neon.tech) (free tier) or a Postgres integration from the Vercel Marketplace.
-2. In [vercel.com/new](https://vercel.com/new), import the **ExamX** GitHub repository. Framework Preset: **Other** (auto-detected); leave Build Command, Output Directory and Install Command at their defaults.
-3. Add **Environment Variables**:
-   - `DATABASE_URL` = your PostgreSQL connection string (required)
-   - `EXAMX_COOKIE_SECURE` = `1` (session cookie becomes `Secure` on Vercel's HTTPS)
-4. Click **Deploy**. Pushes to `main` then redeploy automatically.
-5. Open `https://<project>.vercel.app/admin/login`, sign in with username **`admin`** and type + confirm the password you want — that sets the admin password permanently (a fresh database has no preset password). Then create faculty accounts as usual.
+ExamX is the property of **Ashok Kondaparla** and is protected by copyright law. No permission is granted to use, copy, reproduce, modify, adapt, publish, distribute, sublicense, sell, rent, lease, host, deploy or otherwise make the software available, in whole or in part, without prior written permission from the copyright holder.
 
-**Deploy from the CLI:**
+Viewing or downloading the repository grants no license beyond viewing it on its hosting service.
 
-```bash
-npm install -g vercel
-vercel login
-vercel env add DATABASE_URL production         # paste the PostgreSQL connection string
-vercel env add EXAMX_COOKIE_SECURE production # value: 1
-vercel --prod
+See [`LICENSE`](LICENSE) for the full terms and permission-request information. `package.json` declares:
+
+```json
+{
+  "license": "SEE LICENSE IN LICENSE"
+}
 ```
 
-Vercel notes:
-
-- **`DATABASE_URL` is mandatory on Vercel**: without it the function has no persistent database and answers every request with a clear `503 SERVICE_UNAVAILABLE` message instead of silently falling back to a throwaway embedded database.
-- The schema and the fixed `admin` account are created automatically on first request; no migration step exists. Seed data is whatever the managed database holds.
-- Sessions live in PostgreSQL, so sign-in survives cold starts and redeploys. Login rate limiting is per function instance (best effort).
-- Cold starts: the first request after idle time boots Node, opens the database connection and runs the schema check, so it takes a moment longer; warm requests are fast.
-- Function config lives in `vercel.json` (`maxDuration: 60`, `includeFiles: public/**`, `excludeFiles: data/**`). The Node.js version follows `engines.node` (`>=22.5`) in `package.json`, which Vercel resolves to its latest supported major (Node 26.x at the time of writing); no custom runtime is required. `api/index.js` is ESM because `package.json` declares `"type": "module"`.
-- The default function region is `iad1` (Washington, D.C.); change it in the project settings, or pick a database in the same region, to reduce latency.
-
-### Option B — Render (Blueprint in `render.yaml`)
-
-`render.yaml` in the repository root is a Render Blueprint that creates both the web service (`npm start`, `server.js`) and a PostgreSQL database and wires them together.
-
-**Fast path — Blueprint (one click):**
-
-1. Sign in at [dashboard.render.com](https://dashboard.render.com) (GitHub sign-in works) and click **New + → Blueprint**.
-2. Pick the **ExamX** repository (this one). Render reads `render.yaml` and shows the web service `examx` and the database `examx-db`.
-3. Click **Apply**. Render provisions PostgreSQL, builds with `npm install`, starts with `npm start`, and injects `DATABASE_URL` from the database automatically. `HOST=0.0.0.0`, `EXAMX_COOKIE_SECURE=1` and Node 24 are already set in the file.
-4. When the deploy turns green, open `https://<your-service>.onrender.com/admin/login`. Sign in with username **`admin`** and type + confirm the password you want — that sets the admin password permanently. Then create faculty accounts and continue as usual.
-5. Future pushes to `main` on GitHub redeploy automatically.
-
-**Manual path — dashboard only (if you prefer, or if the Blueprint's `plan: free` is not accepted for PostgreSQL on your account):**
-
-1. **New + → PostgreSQL**: pick a name (`examx-db`), region close to your users, and the free/cheapest plan you're offered. After it is created, copy the **Internal Database URL** (same region as the web service) or the **External Database URL**.
-2. **New + → Web Service** → connect the GitHub repository. Settings:
-   - **Runtime:** Node (Node 24)
-   - **Build command:** `npm install`
-   - **Start command:** `npm start`
-   - **Health check path:** `/`
-3. **Environment variables** on the web service:
-   - `DATABASE_URL` = the database URL from step 1
-   - `HOST` = `0.0.0.0`
-   - `EXAMX_COOKIE_SECURE` = `1`
-   - `NODE_VERSION` = `24` (optional if Render already picks Node 24)
-4. **Deploy**, then open `https://<your-service>.onrender.com/admin/login` and set the admin password on first sign-in.
-
-Render notes:
-
-- The web service's disk is ephemeral, so **the managed database is mandatory** — without `DATABASE_URL` the app would fall back to its embedded database inside the container and lose data on every deploy. Both paths above set `DATABASE_URL`.
-- The database schema and the fixed `admin` account are created automatically at first boot; no manual migration step exists.
-- Free instances sleep after idle time: the first visit afterwards takes a few seconds to wake up. Render's free-tier terms change over time — if free PostgreSQL is not offered to you, use the cheapest paid plan or a free Postgres from Neon/Supabase as `DATABASE_URL`.
-- Keep **one** web instance (in-memory sessions and login rate limits assume a single process).
-- No build step exists for the front-end: `npm install` only fetches `pg` and the embedded PGlite module; `public/` is served as-is.
-
-### Option C — VPS with systemd + Caddy
-
-Any small Linux VPS (Ubuntu/Debian) with a domain name pointed at it works. Use a managed PostgreSQL instance for the database (recommended), or a locally installed PostgreSQL server; only for a single-machine trial leave `DATABASE_URL` unset and ExamX keeps its embedded database under `/var/lib/examx/pgdata`.
-
-```bash
-# 1. Node.js 22.5+ (24 LTS recommended)
-curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
-sudo apt-get install -y nodejs
-
-# 2. Service user and folders
-sudo useradd --system --home-dir /opt/examx --shell /usr/sbin/nologin examx
-sudo mkdir -p /opt/examx /var/lib/examx
-sudo chown -R examx:examx /opt/examx /var/lib/examx
-
-# 3. Put the project in /opt/examx, install dependencies, install the unit
-cd /opt/examx && sudo -u examx npm install --omit=dev
-sudo cp /opt/examx/deploy/examx.service /etc/systemd/system/examx.service
-#    put DATABASE_URL in /etc/examx.env (root-owned, mode 600) and reference it from the unit
-sudo systemctl daemon-reload
-sudo systemctl enable --now examx
-
-# 4. Start, then open http://<host>:3000/admin/login, username "admin" — the first sign-in sets the password
-journalctl -u examx -n 60
-```
-
-[`deploy/examx.service`](deploy/examx.service) runs the server as the `examx` user with `HOST=127.0.0.1`, `PORT=3000`, `EXAMX_COOKIE_SECURE=1`, and shows where to put `DATABASE_URL` / `EXAMX_DB`.
-
-Then put HTTPS in front with [Caddy](https://caddyserver.com) (it requests and renews the certificate automatically):
-
-```bash
-sudo cp /opt/examx/deploy/Caddyfile /etc/caddy/Caddyfile   # edit the domain first
-sudo systemctl reload caddy
-```
-
-Open ports 80 and 443 in the firewall; the app port 3000 stays bound to localhost.
-
-### Hosting checklist
-
-- HTTPS in front (Vercel/Render platform TLS or Caddy/Let's Encrypt) and `EXAMX_COOKIE_SECURE=1` set.
-- `DATABASE_URL` points at a managed PostgreSQL service with backups enabled and TLS (`sslmode=require` or stronger).
-- Sign in once as `admin` right after the first deploy and set the administrator password (first sign-in only).
-- One running web instance on Render/VPS (in-memory rate-limit state); on Vercel, production is served by the single deployed function.
-- Never upload `data/` — `.vercelignore` already excludes it on Vercel, and it is git-ignored everywhere.
-
 ---
 
-## What each role can do
+<div align="center">
 
-### Admin
-- Sign in with the fixed username `admin`; the first sign-in sets the admin password (confirmed once, permanent afterwards).
-- **Create** Faculty accounts (name + email only — no password is set or shown; the faculty member chooses it on their first sign-in), view them with live counts (students enrolled, exams created), and **deactivate / reactivate** them. Deactivation immediately revokes that faculty member's sessions and blocks their first sign-in too.
-- **Read-only oversight** of every class and exam across the institution — exam state, window, question count, submission counts, violation totals and whether results were released. Admins cannot create, edit, close or grade exams.
-- View every student account created under each faculty member.
+### 🍃 ExamX
 
-### Faculty
-- Manage **students** in their own workspace: create (name, roll number, class/section; email auto-derived from the roll number if left blank — no password is set or shown), edit, deactivate/reactivate. Each student chooses their own password on their first sign-in. There is **no password reset**: the first-sign-in step can never be reopened, and deactivating revokes the student's active sessions.
-- Create **exams**: title, subject, class/section (picked from the sections they already teach or typed fresh), start & end window (datetime), duration in minutes, violation threshold (default 3), and any number of essay questions each with a max-marks value.
-- Lifecycle **draft → live → closed**:
-  - Drafts are private and fully editable (including questions).
-  - Publishing makes the exam visible to students of that class/section; they can start only inside the window.
-  - Closing ends the exam immediately; any in-progress attempt is locked and auto-submitted (`exam_closed_by_faculty`).
-  - Drafts can be deleted; live/closed exams cannot.
-- **Submissions** for each exam: student, status (in progress / submitted / auto-submitted), submitted time, violation count, grading progress. Opening a submission shows the full answers, the timestamped violation log with types, the auto-submitted flag and reason.
-- **Grade** per question: marks (0 ≤ marks ≤ max marks, rounded to 2 dp) and an optional comment. Grading is locked once results are released.
-- **Release results** with one button, enabled only when the release checklist is clear:
-  1. the exam is **closed**,
-  2. at least one submission exists,
-  3. no attempt is still in progress,
-  4. every answer of every submission has marks.
-  Release makes marks and comments visible to **all students of that exam at once** — there is no student-by-student publish. This cannot be undone.
+**Secure examinations. Clear workflows. Reliable results.**
 
-### Student
-- See only exams that match **their faculty member and their class/section** (plus exams must not be drafts). Each exam shows as *Open now*, *Not yet open*, or *Closed*.
-- **One attempt per exam.** Starting returns an attempt with a personal deadline computed server-side as `min(now + duration, exam end)`. Reloading or closing the tab and coming back **resumes the same attempt** with saved answers and the same deadline.
-- **Exam room**:
-  - Server-synced countdown (the client derives a clock offset from the `X-Server-Time` response header; the server is the authority for start/deadline/window).
-  - Answers **autosave about every 20 seconds** (and on submit / page leave via `keepalive` fetch); a heartbeat keeps the attempt alive even with no edits.
-  - **Copy, cut, paste, right-click and drag-drop are disabled** in the answer area. A paste attempt is logged as a violation.
-  - **Integrity monitoring**: switching tabs, switching apps or the window losing focus are logged with timestamps. Reloads and closing the page do not count as violations (the attempt simply resumes).
-  - Reaching the **violation threshold** auto-submits the attempt immediately (`violation_threshold`).
-  - **Auto-submit** also happens at the personal timer (`time_limit`) or when the exam window closes, whichever comes first (`exam_window_closed`) — even mid-answer, and even if the student's browser is closed (the server sweeps overdue attempts on every API request).
-  - **Manual submit** requires confirmation. After submission a confirmation page states whether it was submitted normally or auto-submitted and why.
-- **Results** stay hidden until the faculty member releases them. When released, the student sees a score ring, total, per-question marks, their answer and the faculty comment. An exam the student never attempted shows no result.
-- **Exam notifications** (see below): alerted once when an exam starts, and once again 30 minutes before its window closes.
+© ExamX — built by NIGHT
 
-### Exam notifications (students)
-
-While a student is signed in to any student page, ExamX polls `GET /api/student/notifications` every 15 seconds and shows any new alert as an in-app toast — and also as a native browser notification if the student allowed notifications for the site (the sidebar has an optional **Enable exam alerts** button that asks for permission; dismissing it keeps in-app toasts only).
-
-- **Exam started** — when an exam window opens (`start_at` reached, exam still live), students of that class/section who have not started that exam yet are told once: *“Exam started: ‘…’ is open now — go to My exams to begin.”*
-- **Ending soon** — 30 minutes before the window closes (`end_at − 30 min`), every student with an attempt still in progress is reminded once: *“Ending soon: ‘…’ closes in N min — finish and submit your answers.”*
-- **Delivered once per student, per exam, per alert type.** The server records each alert in `student_notifications` (`UNIQUE (student_id, exam_id, type)` + `ON CONFLICT DO NOTHING`), so the same alert never repeats across polls, reloads or devices. A student who already started gets the ending-soon reminder but no "exam started" alert; a student who already submitted gets neither; students in other sections never see the exam's alerts. If a student first polls inside the final 30 minutes, only the ending-soon reminder is sent.
-- Polling stops when the student logs out, when the session expires, or when a non-student route renders. The route is student-only (`401` anonymous, `403` faculty/admin). Native browser notifications are best-effort (browsers may require HTTPS and a user gesture; denied permission simply leaves the in-app toasts).
-- Code: route in `src/routes/student.js`, table in `src/db.js`, poller in `public/js/notifications.js`, toast styles in `public/css/styles.css`.
-
-### ExamX Assistant (floating chat, students & faculty)
-
-A small round button in the bottom-right corner opens the **ExamX Assistant** — a floating help chat for students and faculty (not shown to admins, hidden inside the student exam room). It explains how the platform works: starting/resuming an exam, autosave, the timer, violations and auto-submission, submitting, results, signing in and first-time passwords, creating/publishing/closing exams, adding students, grading, releasing results, navigation.
-
-- **Fixed, offline knowledge base** (`src/assistant.js`): the assistant is a deterministic intent matcher. It receives no database handle and no user records — the route itself only checks whether the signed-in student has an attempt in progress (`SELECT id FROM exam_submissions … status = 'in_progress'`). It therefore cannot reveal another user's answers, marks, violations, passwords or any other private data even if asked to.
-- **Privacy refusals**: requests about other people's data (classmates' marks, the student list, "all students' answers", another user's password, database rows …) get an explicit refusal, never data.
-- **Exam-content refusals**: requests for exam answers, essays, solving questions or subject tutoring are refused; the assistant only explains how ExamX works.
-- **Active-exam silence**: while a student has an attempt in progress, *every* chat request — even small talk or general help — is declined with a fixed message telling them to stay in the exam room (and the widget is not rendered in the exam room at all). Chat works again as soon as the attempt is submitted.
-- **Role-aware**: students get student guidance, faculty get faculty guidance, and a cross-role question answers where that feature lives. `POST /api/assistant/chat` requires a signed-in student or faculty session (401 anonymous, 403 admin), validates the message (1–1000 characters) and rate-limits to 30 questions per minute per user.
-- Widget: `public/js/assistant.js`; styles in `public/css/styles.css`; route in `src/routes/assistant.js`.
-
-### Footer credit
-
-Every page — landing, all three login screens, student/faculty/admin workspaces, the exam briefing/room/submitted screens, results and the not-found page — ends with a small muted footer: **“© ExamX — built by NIGHT”** (`footerCredit()` in `public/js/ui.js`, styled by `.site-foot`). The old "Online SA Examination"-style watermark tag has been removed.
-
-### Look & motion
-
-The interface uses a natural, earthy palette — warm linen surfaces, ivory paper, deep forest-green chrome, terracotta Admin / forest-green Faculty / golden-ochre Student accents — with organic shapes and gentle motion. The **ExamX logo is a leaf mark** (leaf outline in a forest-green rounded badge) on the landing brand, the app-shell sidebar, the boot screen, the exam-room badge and the favicon. The landing hero shows only the headline and its one-line summary (the three feature bullets and the "Invitation-only access" note were removed).
-
-- a slowly drifting soft-light backdrop (sage, sand, amber, clay) with a faint paper grain overlay;
-- morphing organic blobs behind the landing hero and login aside, floating hero paper cards, and a gradient accent on the hero headline;
-- staggered page-entrance animations (`.view-enter` is added by the router on each real navigation, so in-view repaints such as student search don't replay it); modals, toasts and the assistant panel open with a spring easing; cards, buttons, inputs, nav items and the assistant button have soft hover/focus micro-interactions;
-- fully responsive to `prefers-reduced-motion: reduce`: drifting/floating animations stop, entrance animations and transitions collapse to instant, and smooth scrolling is turned off.
-
----
-
-## Data model
-
-PostgreSQL (managed `DATABASE_URL` or embedded PGlite — identical schema). Datetimes are stored as ISO-8601 UTC strings, emails are unique case-insensitively via `lower(email)` unique indexes, and all ids are `SERIAL`. Tables:
-
-| Table                 | Purpose / key columns |
-| --------------------- | --------------------- |
-| `admins`              | `username` (fixed `admin`, unique case-insensitively), `name`, `email` (optional), `password_hash` (NULL until first sign-in), `password_set_at` |
-| `faculty`             | `name`, `email`, `password_hash` (NULL until first sign-in), `password_set_at`, `is_active`, `created_by_admin_id` |
-| `students`            | `faculty_id`, `name`, `roll_number`, `email`, `password_hash` (NULL until first sign-in), `password_set_at`, `class_section`, `is_active` — unique `(faculty_id, roll_number)` |
-| `exams`               | `faculty_id`, `title`, `subject`, `class_section`, `start_at`, `end_at`, `duration_minutes`, `violation_threshold` (default 3), `status` (`draft`/`live`/`closed`), `results_released_at`, `published_at`, `closed_at` |
-| `exam_questions`      | `exam_id`, `position`, `question_text`, `max_marks` |
-| `exam_submissions`    | `exam_id`, `student_id` (unique pair → one attempt), `status` (`in_progress`/`submitted`/`auto_submitted`), `started_at`, `deadline_at`, `submitted_at`, `auto_submitted`, `auto_submit_reason`, `violation_count` |
-| `submission_answers`  | `submission_id`, `question_id`, `answer_text`, `marks_awarded`, `faculty_comment`, `updated_at` |
-| `violation_log`       | `submission_id`, `exam_id`, `student_id`, `type` (`tab_switch`/`window_blur`/`paste_attempt`), `occurred_at` |
-| `student_notifications` | `student_id`, `exam_id`, `type` (`exam_started`/`exam_ending_soon`), `created_at` — unique `(student_id, exam_id, type)` so each alert is delivered once |
-| `sessions`            | `token_hash`, `user_type`, `user_id`, `created_at`, `expires_at` |
-
-Emails are unique across faculty and students (case-insensitive); the admin is identified only by username `admin`. Existing databases from earlier builds are upgraded in place at boot (idempotent `ALTER TABLE` migrations: `admins.username` added and set to `admin`, password columns relaxed to nullable, `password_set_at` added; `student_notifications` is a new `CREATE TABLE IF NOT EXISTS`). Deleting a draft exam cascades to its questions; submissions and answers cascade with their parent rows; notification rows cascade with their student and exam.
-
----
-
-## Architecture
-
-```
-server.js               entry point (local / Render / VPS): reads env, creates the app, listens, graceful shutdown
-api/
-  index.js              Vercel serverless entry: one function handles API + static files via the same request handler
-vercel.json             Vercel routing (all paths → api/index.js, original path restored) + function config (public bundled, data excluded)
-.vercelignore           files the Vercel CLI does not upload (data/, tests/, scripts/, deploy/ …)
-scripts/
-  reset-admin.js        npm run admin:reset — set/rotate the admin password for username `admin` (prints a new one once)
-  import-sqlite.js      npm run db:import — copy an ExamX 1.0 SQLite database into PostgreSQL
-deploy/
-  examx.service         systemd unit example (VPS)
-  Caddyfile             Caddy reverse-proxy example with automatic HTTPS
-render.yaml             Render Blueprint: web service + managed PostgreSQL, DATABASE_URL wired automatically
-src/
-  app.js                request pipeline: security headers + CSP, Origin check on mutating API calls,
-                        session sweep, routing, JSON error shape, static files fallback
-  http.js               tiny router (:params), body parsing (1 MB cap), cookie parsing, json()
-  auth.js               cookie examx_sid (HttpOnly, SameSite=Lax, 24 h, optional Secure), hashed session tokens,
-                        createSession / authenticate / requireRole / revokeUserSessions
-  crypto.js             scrypt password hashing + verification, random tokens, strong password generator (operator resets)
-  db.js                 PostgreSQL schema + idempotent upgrades; opens managed PostgreSQL (DATABASE_URL) or embedded PGlite;
-                        boot logic: ensures the fixed admin account (username `admin`, no password)
-  db-bridge.js          main-thread synchronous API (exec / prepare().get/all/run) over a worker + Atomics.wait
-  db-worker.js          worker thread: pg (node-postgres) or PGlite driver, ? → $n, RETURNING id, reconnects
-  assistant.js          ExamX Assistant knowledge base (offline, role-aware) + privacy / exam-content guards
-  util.js               HttpError, validation helpers, transactions, ISO dates
-  exams.js              sweepExpired(): auto-submits overdue attempts, closes expired live exams,
-                        prunes sessions; serializers (publicSubmission, publicExam, studentExamState)
-  users.js              cross-table email uniqueness
-  routes/auth.js        role login with one-time first sign-in password creation, logout, me
-  routes/admin.js       dashboard stats, faculty create/list (no passwords), activate/deactivate
-  routes/faculty.js     students CRUD (no passwords, no reset), exams CRUD + publish/close/delete, submit listing,
-                        grading, release (with blockers), scoping to the owning faculty member
-  routes/student.js     exam list/detail, start/resume, answer autosave, violations, submit,
-                        results (gated by results_released_at), exam notifications (started / ending soon)
-  routes/assistant.js   POST /api/assistant/chat — students & faculty only, active-exam guard, rate limit
-  static.js             serves public/ with SPA history fallback
-public/                 vanilla-JS ES-module SPA, no build step
-  index.html, css/styles.css
-  js/main.js            history router + auth guards per route
-  js/api.js             fetch wrapper (same-origin cookies, X-Server-Time offset, 401 handling)
-  js/core.js, js/ui.js  state, navigation, icons, formatters, modals, toasts, shell, footerCredit
-  js/assistant.js       floating ExamX Assistant widget (student & faculty)
-  js/notifications.js   student exam alerts poller (15 s) → toast + optional native Notification
-  js/views/…            landing/auth (login + first-sign-in confirm), admin, faculty dashboard, student pages,
-                        exam form, exam detail, grading, exam room, results
-tests/
-  api.test.js           41 API/integration tests against an injectable clock
-  browser.e2e.mjs       full Playwright walkthrough (first sign-ins, assistant, fresh deployment), screenshots → tests/screenshots/
-```
-
-### Security model
-
-- **No built-in, preset or default passwords**: nothing in the source code or database contains a password. Every account — the fixed admin username `admin`, each faculty account and each student account — is created with `password_hash = NULL`. The first sign-in sets the password permanently: the chosen password must be confirmed (`409 PASSWORD_SETUP_REQUIRED` / `400 PASSWORD_MISMATCH` / minimum 8 characters) and is stored by a guarded `UPDATE … WHERE password_hash IS NULL` that also records `password_set_at`. From then on the saved password is required; nothing in the app resets `password_hash` to `NULL`, the old reset-password endpoint was removed, and the old setup wizard (`/admin/setup`, setup codes) is gone — so the first-sign-in step can never be re-triggered to replace a password. `npm run admin:reset` is the operator-side recovery path: it writes a new password hash for `admin` and signs all admin sessions out.
-- **Passwords** are hashed with scrypt (N=16384, r=8, p=1) with a per-password salt; verification is constant-time.
-- **Sessions** are random 256-bit tokens stored only as SHA-256 hashes in the database, carried in an `HttpOnly`, `SameSite=Lax` cookie with a 24-hour expiry (`Secure` added when `EXAMX_COOKIE_SECURE=1`). Logout deletes the row; deactivation revokes a user's sessions immediately.
-- **Role and route protection** is enforced on the server: every API route sits behind `requireRole('admin' | 'faculty' | 'student')`, and faculty endpoints verify ownership of the exam/student being touched. Client-side guards are only a UX mirror.
-- **Login is role-specific** (`POST /api/auth/:role/login`) — admin signs in with username `admin` only; a faculty account cannot sign in on the student screen. Failed logins are rate limited in memory (8 failures per 10 minutes per role+identifier+IP). Students may sign in with their college email **or** their roll number (case-insensitive; if two students share a roll number, the saved password decides which account is used; with no password set yet and several matching roll numbers the login asks for the college email instead).
-- **Assistant safety**: the ExamX Assistant is a fixed offline knowledge base with no access to user records; it refuses privacy-sensitive questions, refuses exam answers/subject help, is silent for the entire duration of an active exam attempt, is limited to students and faculty, and is rate limited per user.
-- **CSRF / origin**: mutating API requests with a foreign `Origin` header are rejected with `403 BAD_ORIGIN`; cookies are `SameSite=Lax`.
-- **Headers**: strict CSP (no inline scripts; Google Fonts allowed for typography), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
-- **Database connections** should use TLS (`sslmode=require` or `verify-full` in `DATABASE_URL`); credentials stay in the environment / a root-owned env file and are never printed (startup logs show only the database host).
-- **Server-side authority**: exam windows, deadlines, duration, violation thresholds, one-attempt rule, release gating and auto-submission are all decided on the server. `sweepExpired` runs on every API request, so an attempt whose deadline or window passed is auto-submitted even if the client never reports it. The client clock only drives the on-screen countdown via the `X-Server-Time` offset. A client-reported timeout submit is accepted as `time_limit` only within 2 seconds of the server-computed deadline.
-
----
-
-## Rule interpretations worth knowing
-
-- **Deadline**: `deadline_at = min(started_at + duration_minutes, exam.end_at)`. Whichever comes first triggers auto-submit (`time_limit` vs `exam_window_closed`). If the faculty member closes the exam early, in-progress attempts are locked as `exam_closed_by_faculty`.
-- **One attempt**: a unique `(exam_id, student_id)` row; starting again returns the same in-progress attempt, and a finished attempt can never be restarted.
-- **Violation sources**: `tab_switch` (document hidden — debounced 300 ms so a reload/close doesn't count), `window_blur` (focus loss without the tab being hidden — debounced 260 ms), `paste_attempt` (blocked paste). Copy/cut/right-click/drop are blocked but are not violations. Each violation is logged with a timestamp and increments the counter; hitting the threshold auto-submits with `violation_threshold`.
-- **Release checklist** (stricter than the spec's minimum): the exam must be `closed`, have at least one submission, no attempt in progress, and every answer marked. After release, grading is locked (`409 RESULTS_RELEASED`) and the release is final.
-- **Students without an attempt** simply see no result for that exam; they don't block release.
-- **Exam visibility**: a student sees exams created by their own faculty member for their own `class_section` whose status is not `draft`. A live exam before its start time shows as *Not yet open* and cannot be started.
-- **Validation**: marks must be 0..max_marks (2 dp), comments ≤ 2000 chars, answers ≤ 50 000 chars, first-sign-in passwords 8–128 chars, emails valid and globally unique; the violation threshold is at least 1.
-- **First sign-in is per account, once**: a pending account (no password hash) accepts the first confirmed password typed at its role's login screen and saves it permanently; a set account never reopens first sign-in. Deactivated accounts cannot claim it. A password with no confirmation is answered with `409 PASSWORD_SETUP_REQUIRED` so the login form can reveal the “Confirm password” field.
-
----
-
-## Tests
-
-```bash
-npm test             # 41 API tests, ~75 s (each test boots an in-memory PostgreSQL/PGlite instance)
-npm run test:e2e     # 36-step browser walkthrough + screenshots (~2 min)
-```
-
-- **API suite** (`tests/api.test.js`) boots the app on an in-memory PostgreSQL (PGlite) with an **injectable clock** and covers auth/role guards, the first-sign-in model (fixed username `admin` starts password-less; confirmation required; mismatch/weak passwords refused without saving; password saved once and required afterwards; a second attempt with a confirmation is rejected; reopening the database never resets it; each faculty/student account sets its own password once; deactivated accounts cannot claim), admin faculty management and deactivation, student CRUD, exam lifecycle, scoping, start/resume/one-attempt, autosave locking, violation counting and threshold auto-submit, manual submit, window-end and duration auto-submit sweeps, grading validation and locking, release blockers and release, student results visibility, exam notifications (student-only access, "exam started" once when the window opens, "ending soon" once at exactly 30 minutes before the end, per-section scoping, submitted/in-progress students handled separately, rows persisted in `student_notifications`), the ExamX Assistant (role access, role-aware answers, privacy refusals with real answer/mark data in the database, exam-content refusals, total silence during an active exam and recovery after submit), the Vercel serverless entry (`api/index.js` serves the SPA shell, static files, SPA fallback, 401/403 guards and the full first-login → dashboard flow through one handler; a Vercel deployment without `DATABASE_URL` answers `503 SERVICE_UNAVAILABLE` with a clear message), and that the engine really is PostgreSQL with all tables present.
-- **Browser E2E** (`tests/browser.e2e.mjs`) drives the real UI in headless Edge through the whole story — admin first sign-in sets the password, admin creates faculty (no password) and faculty first sign-in sets theirs, faculty adds two students (no passwords) who each set their own on first login, students ask the assistant (help answered, other students' data refused, assistant hidden and API blocked mid-exam), one student loses violations (paste, blur, tab switch) and is auto-submitted after a reload-resume, the other submits manually, faculty grades and releases, students see results, admin wrong-password rejection after the password is set, footer credit on landing/login/workspaces/exam/not-found, role guards bounce, and a fresh deployment walks through the fixed-username first sign-in and shows the old setup page is gone; the landing check asserts the removed hero points and invitation note are absent and the leaf brand mark is present, and the student dashboard asserts the "Exam started" alert toast arrives; no unexpected console errors occur. Screenshots land in `tests/screenshots/`.
-- The `pg` driver path used for managed PostgreSQL was exercised against a PostgreSQL wire-protocol server (`pglite-server`) during development: schema creation, `RETURNING id`, transactions, numeric parsing and error propagation. The complete Vercel bundle was also rebuilt with Vercel's file tracer (`@vercel/nft`) into an isolated directory — containing only the traced files, `public/`, and the traced `pg` driver (no PGlite, no local `data/`) — and run against that server through the same handler checks as the serverless entry test.
-
----
-
-## License
-
-**Proprietary — All rights reserved.** ExamX is the property of Ashok Kondaparla and is protected by copyright law. **No permission is granted to use it**: without prior written permission from the copyright holder you may not use, copy, reproduce, modify, adapt, publish, distribute, sublicense, sell, rent, lease, host, deploy or otherwise make the software available, in whole or in part, in any form or by any means, commercial or non-commercial. Viewing or downloading the repository grants no license beyond viewing it on its hosting service. The full terms are in [`LICENSE`](LICENSE); `package.json` carries `"license": "SEE LICENSE IN LICENSE"`. Permission requests: see the contact link in `LICENSE`.
+</div>
