@@ -1,0 +1,148 @@
+import { api } from './api.js';
+import { homePath, navigate, setUser, state } from './core.js';
+import { esc, icon, toast } from './ui.js';
+import { adminDashboardView, adminOversightView } from './views/admin.js';
+import { examFormView } from './views/examForm.js';
+import { examRoomView } from './views/examRoom.js';
+import { facultyExamView } from './views/facultyExam.js';
+import { facultyExamsView, facultyStudentsView } from './views/faculty.js';
+import { gradingView } from './views/grading.js';
+import { landingView, loginView } from './views/landing.js';
+import { studentDashboardView, studentResultView } from './views/student.js';
+
+const routes = [
+  { re: /^\/$/, keys: [], view: landingView, public: true },
+  { re: /^\/(admin|faculty|student)\/login$/, keys: ['role'], view: (root, ctx) => loginView(root, ctx, ctx.params.role), public: true },
+  { re: /^\/admin$/, keys: [], role: 'admin', view: adminDashboardView },
+  { re: /^\/admin\/oversight$/, keys: [], role: 'admin', view: adminOversightView },
+  { re: /^\/faculty$/, keys: [], role: 'faculty', view: facultyExamsView },
+  { re: /^\/faculty\/students$/, keys: [], role: 'faculty', view: facultyStudentsView },
+  { re: /^\/faculty\/exams\/new$/, keys: [], role: 'faculty', view: examFormView },
+  { re: /^\/faculty\/exams\/(\d+)\/edit$/, keys: ['id'], role: 'faculty', view: examFormView },
+  { re: /^\/faculty\/exams\/(\d+)$/, keys: ['id'], role: 'faculty', view: facultyExamView },
+  { re: /^\/faculty\/submissions\/(\d+)$/, keys: ['id'], role: 'faculty', view: gradingView },
+  { re: /^\/student$/, keys: [], role: 'student', view: studentDashboardView },
+  { re: /^\/student\/exam\/(\d+)$/, keys: ['id'], role: 'student', view: examRoomView },
+  { re: /^\/student\/results\/(\d+)$/, keys: ['id'], role: 'student', view: studentResultView },
+];
+
+function matchRoute(pathname) {
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  for (const route of routes) {
+    const m = route.re.exec(clean);
+    if (!m) continue;
+    const params = {};
+    route.keys.forEach((key, i) => { params[key] = m[i + 1]; });
+    return { route, params };
+  }
+  return null;
+}
+
+let renderToken = 0;
+let cleanups = [];
+
+function notFoundHtml() {
+  return `
+    <div class="exam-message-wrap">
+      <div class="card exam-message">
+        <div class="exam-message-ic">${icon('search', 28)}</div>
+        <h1 class="exam-message-title">Page not found</h1>
+        <p class="exam-message-text">The page you were looking for doesn’t exist.</p>
+        <a class="btn btn-secondary" href="/" data-link>Back to home</a>
+      </div>
+    </div>`;
+}
+
+async function render() {
+  const token = ++renderToken;
+  for (const fn of cleanups) { try { fn(); } catch { /* ignore */ } }
+  cleanups = [];
+
+  const root = document.getElementById('app');
+  const path = location.pathname;
+  const matched = matchRoute(path);
+  if (!matched) {
+    delete document.body.dataset.role;
+    root.innerHTML = notFoundHtml();
+    return;
+  }
+  const { route, params } = matched;
+
+  if (route.role) {
+    if (!state.user) {
+      const next = encodeURIComponent(path + location.search);
+      navigate(`/${route.role}/login?next=${next}`, { replace: true });
+      return;
+    }
+    if (state.user.role !== route.role) {
+      navigate(homePath(state.user.role), { replace: true });
+      return;
+    }
+  }
+  if ((route.public && state.user) || (path === '/' && state.user)) {
+    navigate(homePath(state.user.role), { replace: true });
+    return;
+  }
+
+  window.scrollTo(0, 0);
+  const ctx = {
+    params,
+    query: new URLSearchParams(location.search),
+    isStale: () => token !== renderToken,
+    onCleanup: (fn) => { cleanups.push(fn); },
+  };
+  try {
+    await route.view(root, ctx);
+  } catch (err) {
+    if (token !== renderToken) return;
+    console.error('[examx] view failed', err);
+    root.innerHTML = `<div class="exam-message-wrap"><div class="card exam-message"><h1 class="exam-message-title">Something went wrong</h1><p class="exam-message-text">${esc(err.message || 'Unexpected error')}</p><a class="btn btn-secondary" href="/" data-link>Back to home</a></div></div>`;
+  }
+}
+
+async function doLogout() {
+  try { await api('POST', '/api/auth/logout', undefined, { allow401: true }); } catch { /* ignore */ }
+  setUser(null);
+  navigate('/', { replace: true });
+}
+
+function onClick(e) {
+  const logoutBtn = e.target.closest('[data-action="logout"]');
+  if (logoutBtn) {
+    e.preventDefault();
+    doLogout();
+    return;
+  }
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest('a[href]');
+  if (!a) return;
+  if (a.target === '_blank' || a.hasAttribute('download')) return;
+  const href = a.getAttribute('href');
+  if (!href || !href.startsWith('/') || href.startsWith('//')) return;
+  e.preventDefault();
+  if (href === location.pathname + location.search) return;
+  navigate(href);
+}
+
+function onUnauthorized() {
+  if (!state.user) return;
+  setUser(null);
+  toast('Your session has expired. Please sign in again.', 'warning');
+  navigate('/', { replace: true });
+}
+
+async function boot() {
+  try {
+    const me = await api('GET', '/api/auth/me', undefined, { allow401: true });
+    setUser(me.user);
+  } catch {
+    setUser(null);
+  }
+  window.addEventListener('examx:navigate', render);
+  window.addEventListener('popstate', render);
+  window.addEventListener('examx:unauthorized', onUnauthorized);
+  document.addEventListener('click', onClick);
+  await render();
+}
+
+boot();

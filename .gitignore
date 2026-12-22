@@ -1,0 +1,20 @@
+# Live data — NEVER commit: accounts, password hashes, exam content, answers
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Dependencies and logs
+node_modules/
+*.log
+npm-debug.log*
+
+# Runtime state of the editor / agent
+.zwork/
+
+# Generated test artifacts
+tests/screenshots/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

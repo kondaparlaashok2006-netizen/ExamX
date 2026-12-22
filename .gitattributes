@@ -1,0 +1,5 @@
+# Keep LF line endings in the repository so Linux servers run exactly what you tested.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary

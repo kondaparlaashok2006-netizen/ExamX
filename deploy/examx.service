@@ -1,0 +1,36 @@
+# Example systemd unit for ExamX on a Linux VPS.
+#
+#   sudo cp /opt/examx/deploy/examx.service /etc/systemd/system/examx.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now examx
+#   journalctl -u examx -n 50        # first run: prints the generated admin login once
+#
+# Put a TLS-terminating reverse proxy (see deploy/Caddyfile) in front of it.
+
+[Unit]
+Description=ExamX online examination platform
+After=network.target
+
+[Service]
+Type=simple
+User=examx
+Group=examx
+WorkingDirectory=/opt/examx
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=2
+
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=EXAMX_DB=/var/lib/examx/examx.db
+Environment=EXAMX_COOKIE_SECURE=1
+
+# First start only — choose your own administrator login here. If you leave
+# these commented out, ExamX generates a random email + password and prints
+# them to the journal once.
+# Environment=EXAMX_ADMIN_EMAIL=you@college.edu
+# Environment=EXAMX_ADMIN_PASSWORD=choose-a-strong-password
+
+[Install]
+WantedBy=multi-user.target

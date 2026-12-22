@@ -1,0 +1,11 @@
+# Example Caddyfile for ExamX — replace the domain with your own.
+# Caddy obtains and renews the HTTPS certificate automatically; ExamX keeps
+# listening on 127.0.0.1:3000 and is never exposed directly.
+#
+#   sudo cp /opt/examx/deploy/Caddyfile /etc/caddy/Caddyfile   # then edit the domain
+#   sudo systemctl reload caddy
+
+examx.example.com {
+    reverse_proxy 127.0.0.1:3000
+    encode zstd gzip
+}

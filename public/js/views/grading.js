@@ -1,0 +1,263 @@
+import { api } from '../api.js';
+import {
+  autoReasonSentence, autoReasonText, backLink, esc, fmtClock, fmtDate, fmtDateTime, fmtDuration, icon, loadingBlock,
+  progressBar, shell, toast, violationIcon, violationLabel,
+} from '../ui.js';
+
+export async function gradingView(root, ctx) {
+  const subId = Number(ctx.params.id);
+  let detail = null;
+  let busy = false;
+  let dirty = false;
+
+  const onBeforeUnload = (e) => {
+    if (dirty) { e.preventDefault(); e.returnValue = ''; }
+  };
+  window.addEventListener('beforeunload', onBeforeUnload);
+  ctx.onCleanup(() => window.removeEventListener('beforeunload', onBeforeUnload));
+
+  const answerFor = (qid) => detail.answers.find((a) => a.question_id === qid) || { question_id: qid, answer_text: '', marks_awarded: null, faculty_comment: null };
+
+  function answerCard(q, ans, locked) {
+    const hasAnswer = ans.answer_text && ans.answer_text.trim().length > 0;
+    const marksVal = ans.marks_awarded === null || ans.marks_awarded === undefined ? '' : String(ans.marks_awarded);
+    return `
+      <article class="card answer-card" data-qid="${q.id}" data-max="${q.max_marks}">
+        <header class="answer-head">
+          <div class="answer-no"><span class="q-dot">${q.position}</span> Question ${q.position}</div>
+          <div class="answer-max">Max ${q.max_marks} mark${q.max_marks === 1 ? '' : 's'}</div>
+        </header>
+        <div class="answer-q">${esc(q.question_text)}</div>
+        <div class="answer-label">Student’s answer</div>
+        <div class="answer-text ${hasAnswer ? '' : 'answer-empty'}">${hasAnswer ? esc(ans.answer_text) : 'No answer was written for this question.'}</div>
+        <div class="grade-grid">
+          <div class="field grade-marks">
+            <label class="label" for="marks-${q.id}">Marks awarded</label>
+            <div class="marks-input">
+              <input class="input grade-input" id="marks-${q.id}" type="number" inputmode="decimal" min="0" max="${q.max_marks}" step="0.5" placeholder="—" value="${esc(marksVal)}" ${locked ? 'disabled' : ''} aria-label="Marks for question ${q.position}">
+              <span class="marks-of">/ ${q.max_marks}</span>
+            </div>
+            <div class="field-error" id="err-${q.id}" hidden></div>
+          </div>
+          <div class="field grade-comment">
+            <label class="label" for="comment-${q.id}">Comment <span class="label-opt">(optional)</span></label>
+            <textarea class="textarea" id="comment-${q.id}" rows="2" maxlength="2000" placeholder="Feedback for this answer…" ${locked ? 'disabled' : ''}>${esc(ans.faculty_comment || '')}</textarea>
+          </div>
+        </div>
+      </article>`;
+  }
+
+  function violationList(violations) {
+    if (!violations.length) return '<p class="hint">No violations were recorded during this attempt.</p>';
+    return `<ol class="violation-list">
+      ${violations.map((v, i) => `
+        <li>
+          <span class="v-ic">${icon(violationIcon(v.type), 15)}</span>
+          <div class="v-body">
+            <div class="v-type">${esc(violationLabel(v.type))}</div>
+            <div class="v-time">${esc(fmtDate(v.occurred_at))} · ${esc(fmtClock(v.occurred_at))}</div>
+          </div>
+          <span class="v-index">#${i + 1}</span>
+        </li>`).join('')}
+    </ol>`;
+  }
+
+  function paint() {
+    const sub = detail.submission;
+    const exam = sub.exam;
+    const locked = !detail.editable;
+    const released = !!exam.results_released_at;
+    const auto = sub.auto_submitted;
+    const violations = detail.violations;
+    const totalMax = detail.questions.reduce((n, q) => n + q.max_marks, 0);
+    const timeTaken = sub.submitted_at ? fmtDuration(Math.max(1, Math.round((Date.parse(sub.submitted_at) - Date.parse(sub.started_at)) / 60000))) : '—';
+
+    root.innerHTML = shell({
+      role: 'faculty',
+      active: 'exams',
+      eyebrow: 'Grading',
+      title: sub.student.name,
+      subtitle: `
+        <div class="sub-line">
+          <span class="mono">${esc(sub.student.roll_number)}</span><span class="sub-dot">·</span><span>${esc(sub.student.email)}</span>
+          <span class="sub-dot">·</span><span class="chip chip-accent">${esc(sub.student.class_section)}</span>
+          <span class="sub-dot">·</span>${auto ? '<span class="chip chip-warn">Auto-submitted</span>' : '<span class="chip chip-info">Submitted</span>'}
+          ${released ? '<span class="chip chip-released">Results released</span>' : ''}
+        </div>`,
+      actions: `<a class="btn btn-secondary" href="/faculty/exams/${exam.id}" data-link>${icon('arrow-left', 16)} Back to exam</a>`,
+      content: `
+        ${released ? `<div class="notice notice-info">${icon('lock', 18)}<div><b>Results released ${esc(fmtDateTime(exam.results_released_at))}.</b> Grading is locked for this exam — these marks and comments are already visible to the student.</div></div>` : ''}
+        ${auto ? `<div class="notice notice-warn">${icon('alert-triangle', 18)}<div><b>Auto-submitted — ${esc(autoReasonText(sub.auto_submit_reason))}.</b> ${esc(autoReasonSentence(sub.auto_submit_reason))}</div></div>` : ''}
+
+        <div class="grading-layout">
+          <form id="grade-form" class="grading-main" novalidate>
+            <div class="form-error" id="grade-error" hidden></div>
+            ${detail.questions.map((q) => answerCard(q, answerFor(q.id), locked)).join('')}
+            ${locked ? '' : `
+              <div class="card card-pad grading-foot">
+                <div>
+                  <div class="cell-strong">Done with this submission?</div>
+                  <div class="hint">You can revise marks any time before results are released for the exam.</div>
+                </div>
+                <div class="grading-foot-actions">
+                  <span class="hint" id="save-hint">All changes saved.</span>
+                  <button type="submit" class="btn btn-primary btn-lg" id="save-grades" disabled>${icon('check', 18)} Save grades</button>
+                </div>
+              </div>`}
+          </form>
+
+          <aside class="grading-side">
+            <section class="card card-pad">
+              <h3 class="side-title">Grading summary</h3>
+              <div class="grade-summary">
+                <div class="grade-summary-num"><span id="sum-graded">0</span><span class="grade-summary-of">/ ${detail.questions.length}</span></div>
+                <div class="hint">answers graded</div>
+              </div>
+              <div id="sum-bar">${progressBar(0, detail.questions.length, 'pbar-ok')}</div>
+              <dl class="summary-list mt-16">
+                <div><dt>Marks entered</dt><dd id="sum-marks">0 / ${totalMax}</dd></div>
+                <div><dt>Time taken</dt><dd>${esc(timeTaken)}</dd></div>
+              </dl>
+            </section>
+
+            <section class="card card-pad">
+              <div class="side-head">
+                <h3 class="side-title">Violation log</h3>
+                <span class="chip ${violations.length ? 'chip-danger' : 'chip-muted'}">${violations.length}</span>
+              </div>
+              ${violationList(violations)}
+              <p class="hint mt-12">Tab switches, app switches and paste attempts are logged in exam order. Reaching ${exam.violation_threshold} auto-submits the attempt.</p>
+            </section>
+
+            <section class="card card-pad">
+              <h3 class="side-title">Attempt</h3>
+              <dl class="summary-list">
+                <div><dt>Started</dt><dd>${esc(fmtDateTime(sub.started_at))}</dd></div>
+                <div><dt>Submitted</dt><dd>${esc(fmtDateTime(sub.submitted_at))}</dd></div>
+                <div><dt>Auto-submitted</dt><dd>${auto ? esc(autoReasonText(sub.auto_submit_reason)) : 'No'}</dd></div>
+                <div><dt>Violations</dt><dd>${sub.violation_count} of ${exam.violation_threshold}</dd></div>
+              </dl>
+            </section>
+
+            <div class="side-foot">${backLink(`/faculty/exams/${exam.id}`, 'Back to exam submissions')}</div>
+          </aside>
+        </div>`,
+    });
+    bind(locked);
+    updateSummary();
+  }
+
+  function updateSummary() {
+    const form = root.querySelector('#grade-form');
+    if (!form) return;
+    let graded = 0;
+    let sum = 0;
+    let totalMax = 0;
+    form.querySelectorAll('.answer-card').forEach((card) => {
+      const max = Number(card.dataset.max);
+      totalMax += max;
+      const raw = card.querySelector('.grade-input').value.trim();
+      if (raw !== '') {
+        const n = Number(raw);
+        if (Number.isFinite(n) && n >= 0 && n <= max) { graded += 1; sum += n; }
+      }
+    });
+    const sumEl = root.querySelector('#sum-graded');
+    if (sumEl) sumEl.textContent = String(graded);
+    const marksEl = root.querySelector('#sum-marks');
+    if (marksEl) marksEl.textContent = `${Math.round(sum * 100) / 100} / ${totalMax}`;
+    const bar = root.querySelector('#sum-bar .pbar span');
+    if (bar) bar.style.width = `${detail.questions.length ? Math.round((graded / detail.questions.length) * 100) : 0}%`;
+  }
+
+  function bind(locked) {
+    const form = root.querySelector('#grade-form');
+    if (!form) return;
+    const saveBtn = root.querySelector('#save-grades');
+    const hint = root.querySelector('#save-hint');
+
+    if (!locked) {
+      form.addEventListener('input', (e) => {
+        dirty = true;
+        if (saveBtn) saveBtn.disabled = false;
+        if (hint) hint.textContent = 'Unsaved changes';
+        const card = e.target.closest('.answer-card');
+        if (card) {
+          const errEl = card.querySelector('.field-error');
+          if (errEl) errEl.hidden = true;
+        }
+        updateSummary();
+      });
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (locked || busy) return;
+      const grades = [];
+      let firstBad = null;
+      detail.questions.forEach((q) => {
+        const card = form.querySelector(`.answer-card[data-qid="${q.id}"]`);
+        const input = card.querySelector('.grade-input');
+        const errEl = card.querySelector('.field-error');
+        errEl.hidden = true;
+        const raw = input.value.trim();
+        let marks = null;
+        if (raw !== '') {
+          const n = Number(raw);
+          if (!Number.isFinite(n) || n < 0 || n > q.max_marks) {
+            errEl.textContent = `Enter marks between 0 and ${q.max_marks}.`;
+            errEl.hidden = false;
+            if (!firstBad) firstBad = input;
+            return;
+          }
+          marks = n;
+        }
+        grades.push({
+          question_id: q.id,
+          marks_awarded: marks,
+          faculty_comment: card.querySelector('.grade-comment textarea').value,
+        });
+      });
+      if (firstBad) {
+        firstBad.focus();
+        toast('Fix the highlighted marks before saving.', 'error');
+        return;
+      }
+      busy = true;
+      if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
+      try {
+        const res = await api('PUT', `/api/faculty/submissions/${subId}/grades`, { grades });
+        detail = res;
+        dirty = false;
+        toast('Grades saved.', 'success');
+        busy = false;
+        if (!ctx.isStale()) paint();
+      } catch (err) {
+        busy = false;
+        if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = `${icon('check', 18)} Save grades`; }
+        if (hint) hint.textContent = 'Unsaved changes';
+        toast(err.message || 'Could not save grades.', 'error');
+      }
+    });
+  }
+
+  root.innerHTML = shell({ role: 'faculty', active: 'exams', eyebrow: 'Grading', title: 'Submission', content: loadingBlock() });
+  try {
+    detail = await api('GET', `/api/faculty/submissions/${subId}`);
+  } catch (err) {
+    if (ctx.isStale()) return;
+    const isInProgress = err.code === 'SUBMISSION_IN_PROGRESS';
+    root.innerHTML = shell({
+      role: 'faculty', active: 'exams', eyebrow: 'Grading', title: 'Submission not available',
+      content: `<div class="card empty-state">
+        <div class="empty-ic">${icon(isInProgress ? 'clock' : 'alert-circle', 26)}</div>
+        <h3 class="empty-title">${isInProgress ? 'This attempt is still in progress' : 'Could not open this submission'}</h3>
+        <p class="empty-text">${esc(err.message)}</p>
+        <a class="btn btn-secondary" href="/faculty" data-link>${icon('arrow-left', 16)} Back to exams</a>
+      </div>`,
+    });
+    return;
+  }
+  if (ctx.isStale()) return;
+  paint();
+}

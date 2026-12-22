@@ -1,0 +1,17 @@
+{
+  "name": "examx",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ExamX — online essay examination platform with Admin, Faculty and Student roles.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "admin:reset": "node scripts/reset-admin.js",
+    "test": "node --test tests/api.test.js",
+    "test:e2e": "node tests/browser.e2e.mjs"
+  }
+}
