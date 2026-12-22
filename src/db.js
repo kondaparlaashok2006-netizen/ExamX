@@ -12,38 +12,44 @@
  * Either way the app runs the same SQL and the same schema below. Queries go
  * through `createDbBridge` (a worker thread), which exposes a small synchronous
  * API: `db.exec(sql)` and `db.prepare(sql).get/all/run(...params)`.
+ *
+ * Accounts & passwords:
+ *   There are NO hard-coded or preset passwords anywhere. Every account —
+ *   the administrator, each faculty member and each student — is created with
+ *   `password_hash = NULL`. The very first time that account signs in, the
+ *   password entered becomes its permanent password (`password_set_at` marks
+ *   the moment); from then on the saved password is required. Nothing in the
+ *   application can put an account back into the "no password yet" state.
+ *
+ *   The administrator account is fixed: username `admin`, created at boot.
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hashPassword } from './crypto.js';
 import { createDbBridge } from './db-bridge.js';
-import {
-  issueSetupCode, metaDel, metaSet, META_SETUP_CODE_HASH, META_SETUP_COMPLETE,
-} from './setup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_DATA_DIR = path.join(__dirname, '..', 'data', 'pgdata');
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS meta (
-  key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
+/** Fixed administrator username — the only administrator account. */
+export const ADMIN_USERNAME = 'admin';
 
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS admins (
-  id            SERIAL PRIMARY KEY,
-  name          TEXT NOT NULL,
-  email         TEXT NOT NULL,
-  password_hash TEXT NOT NULL,
-  created_at    TEXT NOT NULL
+  id              SERIAL PRIMARY KEY,
+  username        TEXT NOT NULL,
+  name            TEXT NOT NULL,
+  email           TEXT,
+  password_hash   TEXT,
+  password_set_at TEXT,
+  created_at      TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_admins_email_lower ON admins (lower(email));
 
 CREATE TABLE IF NOT EXISTS faculty (
   id                  SERIAL PRIMARY KEY,
   name                TEXT NOT NULL,
   email               TEXT NOT NULL,
-  password_hash       TEXT NOT NULL,
+  password_hash       TEXT,
+  password_set_at     TEXT,
   is_active           INTEGER NOT NULL DEFAULT 1,
   created_by_admin_id INTEGER REFERENCES admins(id),
   created_at          TEXT NOT NULL,
@@ -52,16 +58,17 @@ CREATE TABLE IF NOT EXISTS faculty (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_faculty_email_lower ON faculty (lower(email));
 
 CREATE TABLE IF NOT EXISTS students (
-  id            SERIAL PRIMARY KEY,
-  faculty_id    INTEGER NOT NULL REFERENCES faculty(id),
-  name          TEXT NOT NULL,
-  roll_number   TEXT NOT NULL,
-  email         TEXT NOT NULL,
-  password_hash TEXT NOT NULL,
-  class_section TEXT NOT NULL,
-  is_active     INTEGER NOT NULL DEFAULT 1,
-  created_at    TEXT NOT NULL,
-  updated_at    TEXT NOT NULL,
+  id              SERIAL PRIMARY KEY,
+  faculty_id      INTEGER NOT NULL REFERENCES faculty(id),
+  name            TEXT NOT NULL,
+  roll_number     TEXT NOT NULL,
+  email           TEXT NOT NULL,
+  password_hash   TEXT,
+  password_set_at TEXT,
+  class_section   TEXT NOT NULL,
+  is_active       INTEGER NOT NULL DEFAULT 1,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
   UNIQUE (faculty_id, roll_number)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_students_email_lower ON students (lower(email));
@@ -145,15 +152,30 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_type, user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 `;
 
+/**
+ * Idempotent upgrades for databases created by earlier ExamX builds (where the
+ * administrator signed in by email and accounts were born with a password).
+ * Existing accounts keep their passwords; only the schema is relaxed.
+ */
+const MIGRATIONS = `
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS username TEXT;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS password_set_at TEXT;
+ALTER TABLE admins ALTER COLUMN password_hash DROP NOT NULL;
+ALTER TABLE admins ALTER COLUMN email DROP NOT NULL;
+UPDATE admins SET username = 'admin' WHERE username IS NULL AND id = (SELECT MIN(id) FROM admins);
+UPDATE admins SET username = 'admin-' || id WHERE username IS NULL;
+ALTER TABLE admins ALTER COLUMN username SET NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_admins_username_lower ON admins (lower(username));
+
+ALTER TABLE faculty ADD COLUMN IF NOT EXISTS password_set_at TEXT;
+ALTER TABLE faculty ALTER COLUMN password_hash DROP NOT NULL;
+
+ALTER TABLE students ADD COLUMN IF NOT EXISTS password_set_at TEXT;
+ALTER TABLE students ALTER COLUMN password_hash DROP NOT NULL;
+`;
+
 export function isPostgresUrl(value) {
   return typeof value === 'string' && /^postgres(ql)?:\/\//i.test(value.trim());
-}
-
-function randomAdminEmail() {
-  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
-  let s = '';
-  for (let i = 0; i < 8; i += 1) s += alphabet[Math.floor(Math.random() * alphabet.length)];
-  return `admin-${s}@examx.local`;
 }
 
 /**
@@ -167,20 +189,11 @@ function randomAdminEmail() {
  *
  * options:
  *   url          explicit PostgreSQL connection string (wins over target)
- *   adminEmail / adminPassword / adminName
- *                programmatic seeding for tests and tooling. Without a password
- *                no administrator is created: instead a one-time setup code is
- *                generated and exposed once as `db.bootSetup.code` so the
- *                launcher can print the /admin/setup link.
  *
- * There are NO hard-coded credentials anywhere in the codebase.
+ * Boot always makes sure the fixed administrator account (`admin`) exists. It
+ * starts with no password: the first person to sign in as `admin` sets it.
  */
-export function openDb(target, { url, adminEmail, adminPassword, adminName } = {}) {
-  const seededPassword = adminPassword === undefined || adminPassword === null ? null : String(adminPassword);
-  if (seededPassword !== null && seededPassword.length < 8) {
-    throw new Error('The administrator password must be at least 8 characters.');
-  }
-
+export function openDb(target, { url } = {}) {
   let config;
   if (url || isPostgresUrl(target)) {
     config = { url: String(url || target).trim() };
@@ -204,31 +217,17 @@ export function openDb(target, { url, adminEmail, adminPassword, adminName } = {
       };
     },
     close() { bridge.close(); },
-    bootAdmin: null,
-    bootSetup: null,
   };
 
   try {
     db.exec(SCHEMA);
+    db.exec(MIGRATIONS);
 
-    const hasAdmin = db.prepare('SELECT COUNT(*) AS c FROM admins').get().c > 0;
-    if (hasAdmin) {
-      // Existing installation: setup is closed for good.
-      metaSet(db, META_SETUP_COMPLETE, '1');
-      metaDel(db, META_SETUP_CODE_HASH);
-    } else if (seededPassword !== null) {
-      // Programmatic seeding (tests, tooling): create the administrator directly.
-      const email = (adminEmail || randomAdminEmail()).trim().toLowerCase();
-      const name = (adminName || 'ExamX Administrator').trim();
-      db.prepare('INSERT INTO admins (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)')
-        .run(name, email, hashPassword(seededPassword), new Date().toISOString());
-      metaSet(db, META_SETUP_COMPLETE, '1');
-      metaDel(db, META_SETUP_CODE_HASH);
-      db.bootAdmin = { email };
-    } else {
-      // Brand-new deployment: no administrator exists yet. Issue a fresh one-time
-      // setup code (only its hash is stored) and hand the plaintext to the launcher.
-      db.bootSetup = { code: issueSetupCode(db) };
+    // Ensure the one fixed administrator account exists — with no password.
+    const existing = db.prepare('SELECT id FROM admins WHERE lower(username) = ?').get(ADMIN_USERNAME);
+    if (!existing) {
+      db.prepare('INSERT INTO admins (username, name, email, password_hash, created_at) VALUES (?, ?, NULL, NULL, ?)')
+        .run(ADMIN_USERNAME, 'ExamX Administrator', new Date().toISOString());
     }
   } catch (err) {
     try { db.close(); } catch { /* ignore */ }

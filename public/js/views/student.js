@@ -111,7 +111,7 @@ export async function studentDashboardView(root, ctx) {
     active: 'exams',
     eyebrow: 'Student workspace',
     title: 'My exams',
-    subtitle: `Hello, <b>${esc(student.name)}</b> — showing exams for <span class="chip chip-accent">${esc(student.class_section)}</span> · roll no. <span class="mono">${esc(student.roll_number)}</span>`,
+    subtitle: `Hello, <b>${esc(student.name)}</b> — these are the exams for <span class="chip chip-accent">${esc(student.class_section)}</span> · roll no. <span class="mono">${esc(student.roll_number)}</span>`,
     content: `
       <div class="stat-grid stat-grid-4">
         ${statCard({ iconName: 'play', label: 'Open now', value: openNow, hint: 'ready to start or resume' })}

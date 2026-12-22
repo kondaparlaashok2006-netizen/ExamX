@@ -1,7 +1,6 @@
 import { requireRole, revokeUserSessions } from '../auth.js';
-import { hashPassword } from '../crypto.js';
 import { json } from '../http.js';
-import { bodyOf, HttpError, iso, reqEmail, reqPassword, reqString, toId } from '../util.js';
+import { bodyOf, HttpError, iso, reqEmail, reqString, toId } from '../util.js';
 import { ensureEmailAvailable } from '../users.js';
 
 export function registerAdminRoutes(router, { db, now }) {
@@ -58,14 +57,15 @@ export function registerAdminRoutes(router, { db, now }) {
     const body = bodyOf(ctx);
     const name = reqString(body.name, 'name', 'Full name', { max: 80 });
     const email = reqEmail(body.email);
-    const password = reqPassword(body.password);
     ensureEmailAvailable(db, email);
 
+    // No password is issued: the faculty member chooses their own password the
+    // first time they sign in (password_hash starts NULL).
     const ts = iso(now());
     const res = db.prepare(`
       INSERT INTO faculty (name, email, password_hash, is_active, created_by_admin_id, created_at, updated_at)
-      VALUES (?, ?, ?, 1, ?, ?, ?)
-    `).run(name, email, hashPassword(password), ctx.user.id, ts, ts);
+      VALUES (?, ?, NULL, 1, ?, ?, ?)
+    `).run(name, email, ctx.user.id, ts, ts);
 
     return json(ctx.res, 201, {
       faculty: { id: Number(res.lastInsertRowid), name, email, is_active: true, created_at: ts },

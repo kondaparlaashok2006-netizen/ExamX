@@ -62,8 +62,8 @@ export function authenticate(db, req, nowMs) {
 /** Public profile for a user id within a role, or null if missing/inactive. */
 export function getUser(db, role, id) {
   if (role === 'admin') {
-    const r = db.prepare('SELECT id, name, email FROM admins WHERE id = ?').get(id);
-    return r ? { id: r.id, role: 'admin', name: r.name, email: r.email } : null;
+    const r = db.prepare('SELECT id, name, username, email FROM admins WHERE id = ?').get(id);
+    return r ? { id: r.id, role: 'admin', name: r.name, username: r.username, email: r.email || '' } : null;
   }
   if (role === 'faculty') {
     const r = db.prepare('SELECT id, name, email, is_active FROM faculty WHERE id = ?').get(id);

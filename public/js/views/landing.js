@@ -1,18 +1,20 @@
 import { api } from '../api.js';
 import { navigate, setUser } from '../core.js';
-import { esc, icon, setRole } from '../ui.js';
+import { esc, footerCredit, icon, setRole, toast } from '../ui.js';
 
 const LOGIN_META = {
   admin: {
     name: 'Administrator',
     eyebrow: 'Administration',
     headline: 'Oversee faculty<br>and exams.',
-    sub: 'Sign in with the administrator account for this installation.',
-    emailPh: 'you@college.edu',
+    sub: 'Sign in with the administrator username. Your first sign-in sets the administrator password.',
+    emailLabel: 'Username',
+    emailPh: 'admin',
+    identifierType: 'text',
     icon: 'shield',
     points: [
       'Create and manage faculty accounts',
-      'Suspend access and active sessions immediately',
+      'Deactivate access and sign out active sessions immediately',
       'Read-only oversight of every class and exam',
     ],
   },
@@ -20,8 +22,10 @@ const LOGIN_META = {
     name: 'Faculty',
     eyebrow: 'Faculty workspace',
     headline: 'Set the paper.<br>Keep it fair.',
-    sub: 'Sign in with the credentials your administrator issued to you.',
+    sub: 'Sign in with your college email. On your first sign-in you choose your own password.',
+    emailLabel: 'Email address',
     emailPh: 'you@college.edu',
+    identifierType: 'email',
     icon: 'edit',
     points: [
       'Create timed essay exams with violation limits',
@@ -33,8 +37,10 @@ const LOGIN_META = {
     name: 'Student',
     eyebrow: 'Student workspace',
     headline: 'One calm room.<br>Your full attention.',
-    sub: 'Sign in with your college email — or your roll number — and the password your faculty gave you.',
+    sub: 'Sign in with your college email or roll number. On your first sign-in you choose your own password.',
+    emailLabel: 'College email or roll number',
     emailPh: '21X1A0501@college.edu',
+    identifierType: 'email',
     icon: 'book',
     points: [
       'Your exams, open only inside their window',
@@ -86,7 +92,7 @@ export function landingView(root) {
     <section class="roles">
       <div class="roles-head">
         <h2 class="roles-title">Sign in to your workspace</h2>
-        <p class="roles-sub">Accounts are issued top-down by your institution — there is no public sign-up.</p>
+        <p class="roles-sub">Accounts are created by your institution — there is no public sign-up.</p>
       </div>
       <div class="role-grid">
         <a class="role-card" data-role="admin" href="/admin/login" data-link>
@@ -109,6 +115,7 @@ export function landingView(root) {
         </a>
       </div>
     </section>
+    ${footerCredit()}
   </div>`;
 }
 
@@ -137,8 +144,8 @@ export function loginView(root, ctx, role) {
         <form id="login-form" class="form-stack" novalidate>
           <div class="form-error" id="login-error" hidden></div>
           <div class="field">
-            <label class="label" for="login-email">${role === 'student' ? 'College email or roll number' : 'Email address'}</label>
-            <input class="input input-lg" id="login-email" name="email" type="email" autocomplete="username" placeholder="${meta.emailPh}" required>
+            <label class="label" for="login-email">${meta.emailLabel}</label>
+            <input class="input input-lg" id="login-email" name="${role === 'admin' ? 'username' : 'email'}" type="${meta.identifierType}" autocomplete="username" placeholder="${meta.emailPh}" required>
           </div>
           <div class="field">
             <label class="label" for="login-password">Password</label>
@@ -146,68 +153,123 @@ export function loginView(root, ctx, role) {
               <input class="input input-lg" id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Your password" required>
               <button type="button" class="input-affix" id="toggle-pw" aria-label="Show password">${icon('eye', 18)}</button>
             </div>
+            <span class="hint" id="pw-hint" hidden>Choose at least 8 characters. This becomes your password for this account.</span>
           </div>
+          <div class="field" id="confirm-field" hidden>
+            <label class="label" for="login-confirm">Confirm password</label>
+            <div class="input-wrap">
+              <input class="input input-lg" id="login-confirm" name="confirm_password" type="password" autocomplete="new-password" placeholder="Type the password again">
+              <button type="button" class="input-affix" id="toggle-confirm" aria-label="Show confirmation password">${icon('eye', 18)}</button>
+            </div>
+          </div>
+          <div class="first-note" id="first-note" hidden>${icon('key', 16)}<span><b>First sign-in for this account.</b> The password you enter now becomes its permanent password — it can only be set once.</span></div>
           <button class="btn btn-primary btn-lg btn-block" type="submit" id="login-submit">Sign in ${icon('arrow-right', 18)}</button>
         </form>
         <div class="auth-alt">${icon('lock', 14)} <span>Only ${meta.name.toLowerCase()} accounts can sign in here. <a href="/" data-link>Choose another role</a></span></div>
       </div>
+      ${footerCredit()}
     </main>
   </div>`;
 
   const form = root.querySelector('#login-form');
   const errBox = root.querySelector('#login-error');
   const btn = root.querySelector('#login-submit');
+  const idInput = root.querySelector('#login-email');
   const pw = root.querySelector('#login-password');
+  const confirmField = root.querySelector('#confirm-field');
+  const confirm = root.querySelector('#login-confirm');
+  const pwHint = root.querySelector('#pw-hint');
+  const firstNote = root.querySelector('#first-note');
+  const signInHtml = `Sign in ${icon('arrow-right', 18)}`;
+  const createHtml = `Create password &amp; sign in ${icon('arrow-right', 18)}`;
   let busy = false;
+  let firstLogin = false;
 
-  // A brand-new deployment has no administrator yet: send the operator straight
-  // to the one-time setup page instead of a sign-in form that cannot work.
-  if (role === 'admin') {
-    api('GET', '/api/auth/admin/setup-status')
-      .then((status) => { if (status.setup_required) navigate('/admin/setup', { replace: true }); })
-      .catch(() => { /* keep the sign-in form if the status cannot be read */ });
+  function setFirstLogin(on) {
+    firstLogin = on;
+    confirmField.hidden = !on;
+    pwHint.hidden = !on;
+    firstNote.hidden = !on;
+    btn.innerHTML = on ? createHtml : signInHtml;
+    pw.setAttribute('autocomplete', on ? 'new-password' : 'current-password');
+    if (!on) { confirm.value = ''; errBox.hidden = true; }
   }
 
-  root.querySelector('#toggle-pw').addEventListener('click', (e) => {
-    const showing = pw.type === 'text';
-    pw.type = showing ? 'password' : 'text';
-    e.currentTarget.innerHTML = icon(showing ? 'eye' : 'eye-off', 18);
-    e.currentTarget.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
-    pw.focus();
-  });
+  function showError(message) {
+    errBox.textContent = message;
+    errBox.hidden = false;
+  }
+
+  function wireToggle(button, input) {
+    button.addEventListener('click', () => {
+      const showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      button.innerHTML = icon(showing ? 'eye' : 'eye-off', 18);
+      button.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+      input.focus();
+    });
+  }
+  wireToggle(root.querySelector('#toggle-pw'), pw);
+  wireToggle(root.querySelector('#toggle-confirm'), confirm);
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (busy) return;
-    const email = root.querySelector('#login-email').value.trim();
+    const identifier = idInput.value.trim();
     const password = pw.value;
-    if (!email || !password) {
-      errBox.textContent = 'Enter your email and password to continue.';
-      errBox.hidden = false;
+    const confirmValue = confirm.value;
+    if (!identifier || !password) {
+      showError(role === 'admin'
+        ? 'Enter the administrator username and password to continue.'
+        : role === 'student'
+          ? 'Enter your college email (or roll number) and password to continue.'
+          : 'Enter your email address and password to continue.');
       return;
     }
+    if (firstLogin) {
+      if (!confirmValue) { showError('Type the password again to confirm it.'); confirm.focus(); return; }
+      if (confirmValue !== password) { showError('The two passwords do not match. Please re-enter them.'); confirm.focus(); confirm.select(); return; }
+    }
+
     busy = true;
     errBox.hidden = true;
     btn.disabled = true;
-    btn.innerHTML = 'Signing in…';
+    btn.innerHTML = firstLogin ? 'Creating your password…' : 'Signing in…';
+    const payload = role === 'admin' ? { username: identifier, password } : { email: identifier, password };
+    if (firstLogin) payload.confirm_password = confirmValue;
     try {
-      const data = await api('POST', `/api/auth/${role}/login`, { email, password }, { allow401: true });
+      const data = await api('POST', `/api/auth/${role}/login`, payload, { allow401: true });
       setUser(data.user);
+      if (data.first_login) {
+        toast('Your password is set. Welcome to ExamX.', 'success');
+      }
       const next = ctx.query.get('next');
       const safeNext = next && next.startsWith('/') && !next.startsWith('//') && !next.includes(':') ? next : null;
       navigate(safeNext || `/${role}`, { replace: true });
     } catch (err) {
-      if (err.code === 'SETUP_REQUIRED') {
-        navigate('/admin/setup', { replace: true });
-        return;
-      }
-      errBox.textContent = err.message || 'Sign in failed. Please try again.';
-      errBox.hidden = false;
       busy = false;
       btn.disabled = false;
-      btn.innerHTML = `Sign in ${icon('arrow-right', 18)}`;
-      pw.focus();
-      pw.select();
+      if (err.code === 'PASSWORD_SETUP_REQUIRED' || err.code === 'PASSWORD_MISMATCH') {
+        if (!firstLogin) setFirstLogin(true);
+        btn.innerHTML = createHtml;
+        // The blue first-sign-in note already explains the step; only real errors go in the red box.
+        if (err.code === 'PASSWORD_SETUP_REQUIRED') errBox.hidden = true;
+        else showError(err.message || 'The two passwords do not match. Please re-enter them.');
+        confirm.focus();
+        confirm.select();
+        return;
+      }
+      btn.innerHTML = firstLogin ? createHtml : signInHtml;
+      showError(err.message || 'Sign in failed. Please try again.');
+      if (err.code === 'VALIDATION_ERROR' && err.data && err.data.first_login) {
+        pw.focus();
+        pw.select();
+      } else if (err.data && err.data.field === 'confirm_password') {
+        confirm.focus();
+      } else {
+        pw.focus();
+        pw.select();
+      }
     }
   });
 }

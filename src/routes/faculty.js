@@ -1,9 +1,8 @@
 import { requireRole, revokeUserSessions } from '../auth.js';
-import { generatePassword, hashPassword } from '../crypto.js';
 import { examQuestions, publicExam, publicSubmission, submissionViolations } from '../exams.js';
 import { json } from '../http.js';
 import {
-  bodyOf, HttpError, iso, reqDate, reqEmail, reqInt, reqPassword, reqString, toId, tx,
+  bodyOf, HttpError, iso, reqDate, reqEmail, reqInt, reqString, toId, tx,
 } from '../util.js';
 import { ensureEmailAvailable } from '../users.js';
 
@@ -261,21 +260,21 @@ export function registerFacultyRoutes(router, { db, now }) {
     }
     const email = reqEmail(body.email, 'email', 'Student email');
     const class_section = reqString(body.class_section, 'class_section', 'Class / section', { max: 60 });
-    const provided = reqPassword(body.password, 'password', 'Password', { optional: true });
     ensureEmailAvailable(db, email);
 
     const dup = db.prepare('SELECT id FROM students WHERE faculty_id = ? AND roll_number = ?').get(ctx.user.id, roll_number);
     if (dup) throw new HttpError(409, 'ROLL_TAKEN', 'A student with this roll number already exists in your class list.', { field: 'roll_number' });
 
-    const password = provided || generatePassword();
+    // No password is issued: the student chooses their own password the first
+    // time they sign in (password_hash starts NULL).
     const ts = iso(now());
     const res = db.prepare(`
       INSERT INTO students (faculty_id, name, roll_number, email, password_hash, class_section, is_active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(ctx.user.id, name, roll_number, email, hashPassword(password), class_section, ts, ts);
+      VALUES (?, ?, ?, ?, NULL, ?, 1, ?, ?)
+    `).run(ctx.user.id, name, roll_number, email, class_section, ts, ts);
 
     const row = db.prepare('SELECT * FROM students WHERE id = ?').get(Number(res.lastInsertRowid));
-    return json(ctx.res, 201, { student: publicStudent(row), password, password_generated: !provided });
+    return json(ctx.res, 201, { student: publicStudent(row) });
   });
 
   router.patch('/api/faculty/students/:id', staff, (ctx) => {
@@ -297,16 +296,6 @@ export function registerFacultyRoutes(router, { db, now }) {
     return json(ctx.res, 200, { student: publicStudent(fresh) });
   });
 
-  router.post('/api/faculty/students/:id/reset-password', staff, (ctx) => {
-    const id = toId(ctx.params.id);
-    ownStudent(db, ctx.user.id, id);
-    const body = bodyOf(ctx);
-    const provided = reqPassword(body.password, 'password', 'Password', { optional: true });
-    const password = provided || generatePassword();
-    db.prepare('UPDATE students SET password_hash = ?, updated_at = ? WHERE id = ?').run(hashPassword(password), iso(now()), id);
-    revokeUserSessions(db, 'student', id);
-    return json(ctx.res, 200, { password, password_generated: !provided });
-  });
 
   // ------------------------------------------------------------------- exams
 

@@ -34,23 +34,11 @@ export function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
 
-const PASSWORD_WORDS = [
-  'Maple', 'Cedar', 'Quartz', 'Harbor', 'Lantern', 'Orbit', 'Kestrel', 'Willow',
-  'Cobalt', 'Ember', 'Summit', 'Falcon', 'Marble', 'Juniper', 'Saffron', 'Tundra',
-];
-
-/** Human-readable generated password, e.g. "Maple-4821". Always >= 8 chars. */
-export function generatePassword() {
-  const word = PASSWORD_WORDS[crypto.randomInt(PASSWORD_WORDS.length)];
-  const digits = String(crypto.randomInt(1000, 10000));
-  return `${word}-${digits}`;
-}
-
 // Unambiguous characters only (no 0/O/1/l/I) so the password can be copied by hand.
 const STRONG_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 
 /**
- * Strong random password for the administrator account, e.g. "Kq7M-2xRt-9Wp4-Zb8H".
+ * Strong random password for operator resets, e.g. "Kq7M-2xRt-9Wp4-Zb8H".
  * 16 characters from a 56-symbol alphabet (~93 bits) — never stored in code.
  */
 export function generateStrongPassword(groups = 4, size = 4) {
@@ -58,24 +46,6 @@ export function generateStrongPassword(groups = 4, size = 4) {
   for (let g = 0; g < groups; g += 1) {
     let part = '';
     for (let i = 0; i < size; i += 1) part += STRONG_ALPHABET[crypto.randomInt(STRONG_ALPHABET.length)];
-    parts.push(part);
-  }
-  return parts.join('-');
-}
-
-// Upper-case + digits only, so a hand-typed setup code is case-insensitive.
-const SETUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-/**
- * One-time administrator setup code, e.g. "K7QM-2XRT-9WP4-ZB8H".
- * 16 symbols from a 32-symbol alphabet (80 bits). Printed once at first start,
- * stored only as a SHA-256 hash, and discarded as soon as setup completes.
- */
-export function generateSetupCode(groups = 4, size = 4) {
-  const parts = [];
-  for (let g = 0; g < groups; g += 1) {
-    let part = '';
-    for (let i = 0; i < size; i += 1) part += SETUP_ALPHABET[crypto.randomInt(SETUP_ALPHABET.length)];
     parts.push(part);
   }
   return parts.join('-');

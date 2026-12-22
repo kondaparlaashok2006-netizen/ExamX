@@ -1,8 +1,8 @@
 import { api } from './api.js';
+import { resetAssistant, syncAssistant } from './assistant.js';
 import { homePath, navigate, setUser, state } from './core.js';
-import { esc, icon, toast } from './ui.js';
+import { esc, footerCredit, icon, toast } from './ui.js';
 import { adminDashboardView, adminOversightView } from './views/admin.js';
-import { adminSetupView } from './views/adminSetup.js';
 import { examFormView } from './views/examForm.js';
 import { examRoomView } from './views/examRoom.js';
 import { facultyExamView } from './views/facultyExam.js';
@@ -14,7 +14,6 @@ import { studentDashboardView, studentResultView } from './views/student.js';
 const routes = [
   { re: /^\/$/, keys: [], view: landingView, public: true },
   { re: /^\/(admin|faculty|student)\/login$/, keys: ['role'], view: (root, ctx) => loginView(root, ctx, ctx.params.role), public: true },
-  { re: /^\/admin\/setup$/, keys: [], view: adminSetupView, public: true },
   { re: /^\/admin$/, keys: [], role: 'admin', view: adminDashboardView },
   { re: /^\/admin\/oversight$/, keys: [], role: 'admin', view: adminOversightView },
   { re: /^\/faculty$/, keys: [], role: 'faculty', view: facultyExamsView },
@@ -52,6 +51,7 @@ function notFoundHtml() {
         <p class="exam-message-text">The page you were looking for doesn’t exist.</p>
         <a class="btn btn-secondary" href="/" data-link>Back to home</a>
       </div>
+      ${footerCredit()}
     </div>`;
 }
 
@@ -63,6 +63,10 @@ async function render() {
   const root = document.getElementById('app');
   const path = location.pathname;
   const matched = matchRoute(path);
+  syncAssistant({
+    role: state.user ? state.user.role : null,
+    hidden: !matched || !matched.route.role || /^\/student\/exam\/\d+$/.test(path),
+  });
   if (!matched) {
     delete document.body.dataset.role;
     root.innerHTML = notFoundHtml();
@@ -98,13 +102,14 @@ async function render() {
   } catch (err) {
     if (token !== renderToken) return;
     console.error('[examx] view failed', err);
-    root.innerHTML = `<div class="exam-message-wrap"><div class="card exam-message"><h1 class="exam-message-title">Something went wrong</h1><p class="exam-message-text">${esc(err.message || 'Unexpected error')}</p><a class="btn btn-secondary" href="/" data-link>Back to home</a></div></div>`;
+    root.innerHTML = `<div class="exam-message-wrap"><div class="card exam-message"><h1 class="exam-message-title">Something went wrong</h1><p class="exam-message-text">${esc(err.message || 'Unexpected error')}</p><a class="btn btn-secondary" href="/" data-link>Back to home</a></div>${footerCredit()}</div>`;
   }
 }
 
 async function doLogout() {
   try { await api('POST', '/api/auth/logout', undefined, { allow401: true }); } catch { /* ignore */ }
   setUser(null);
+  resetAssistant();
   navigate('/', { replace: true });
 }
 
@@ -129,6 +134,7 @@ function onClick(e) {
 function onUnauthorized() {
   if (!state.user) return;
   setUser(null);
+  resetAssistant();
   toast('Your session has expired. Please sign in again.', 'warning');
   navigate('/', { replace: true });
 }

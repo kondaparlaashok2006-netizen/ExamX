@@ -45,6 +45,7 @@ const ICONS = {
   send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>',
   play: '<path d="M6 4l14 8-14 8V4z"/>',
   flag: '<path d="M5 22V4M5 4h12l-2 4 2 4H5"/>',
+  'message-circle': '<path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.3 8.9 8.9 0 0 1-3.8-.8L3 21l1.5-4.7A8.1 8.1 0 0 1 3.5 11.5 8.4 8.4 0 0 1 12 3.2a8.4 8.4 0 0 1 9 8.3z"/>',
 };
 
 export function icon(name, size = 18) {
@@ -287,54 +288,21 @@ export function confirmDialog({ title, message, confirmLabel = 'Confirm', cancel
   });
 }
 
-export async function copyText(text) {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch { /* fall through to legacy path */ }
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
-/** Shows a one-time credentials card (email + password) with copy buttons. */
-export function credentialsModal({ title = 'Credentials ready', intro = '', email, password, note = 'This password is shown only once — copy it now.' }) {
+/** Confirmation shown after an account is created: the sign-in ID and how the password gets set. */
+export function accountCreatedModal({ title = 'Account created', intro = '', email, note = 'No password was set. On their first sign-in, the password they enter becomes their permanent password.' }) {
   openModal({
     title,
     body: `
       ${intro ? `<p class="modal-text">${intro}</p>` : ''}
       <div class="cred-box">
         <div class="cred-row">
-          <div><div class="cred-label">Email / roll number</div><div class="cred-value">${esc(email)}</div></div>
-          <button type="button" class="icon-btn" data-copy="${esc(email)}" title="Copy">${icon('copy', 16)}</button>
-        </div>
-        <div class="cred-row">
-          <div><div class="cred-label">Password</div><div class="cred-value cred-password">${esc(password)}</div></div>
-          <button type="button" class="icon-btn" data-copy="${esc(password)}" title="Copy">${icon('copy', 16)}</button>
+          <div><div class="cred-label">Sign-in ID</div><div class="cred-value">${esc(email)}</div></div>
         </div>
       </div>
       <p class="hint">${esc(note)}</p>`,
     onMount(ctl) {
       ctl.setActions(`<button type="button" class="btn btn-primary" data-x="done">Done</button>`);
       ctl.actionsEl.querySelector('[data-x="done"]').addEventListener('click', () => ctl.close());
-      ctl.bodyEl.querySelectorAll('[data-copy]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const ok = await copyText(btn.dataset.copy);
-          toast(ok ? 'Copied to clipboard.' : 'Could not copy — select the text manually.', ok ? 'success' : 'warning', { duration: 2200 });
-        });
-      });
     },
   });
 }
@@ -357,6 +325,13 @@ const NAV = {
 
 const ROLE_LABEL = { admin: 'Administrator', faculty: 'Faculty', student: 'Student' };
 
+/** The site-wide footer credit shown at the very bottom of every page. */
+export const FOOTER_CREDIT = '© ExamX — built by NIGHT';
+
+export function footerCredit() {
+  return `<footer class="site-foot"><span>${FOOTER_CREDIT}</span></footer>`;
+}
+
 export function shell({ role, active = '', eyebrow = '', title = '', subtitle = '', actions = '', content = '' }) {
   setRole(role);
   const u = state.user || { name: '?', email: '' };
@@ -378,7 +353,7 @@ export function shell({ role, active = '', eyebrow = '', title = '', subtitle = 
         <div class="avatar">${esc(initials(u.name))}</div>
         <div class="side-user-meta">
           <div class="side-user-name">${esc(u.name)}</div>
-          <div class="side-user-sub">${esc(u.email)}</div>
+          <div class="side-user-sub">${esc(u.email || (u.username ? `@${u.username}` : ''))}</div>
         </div>
         <button class="side-logout" type="button" data-action="logout" title="Sign out" aria-label="Sign out">${icon('logout', 18)}</button>
       </div>
@@ -393,6 +368,7 @@ export function shell({ role, active = '', eyebrow = '', title = '', subtitle = 
         ${actions ? `<div class="page-actions">${actions}</div>` : ''}
       </header>
       ${content}
+      ${footerCredit()}
     </main>
   </div>`;
 }

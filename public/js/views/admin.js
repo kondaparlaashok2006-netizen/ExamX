@@ -1,14 +1,8 @@
 import { api } from '../api.js';
 import {
-  backLink, confirmDialog, credentialsModal, emptyBlock, esc, examStatusChip, fmtDate, fmtWindow, icon,
+  accountCreatedModal, backLink, confirmDialog, emptyBlock, esc, examStatusChip, fmtDate, fmtWindow, icon,
   initials, loadingBlock, openModal, shell, statCard, toast,
 } from '../ui.js';
-
-function randomPassword() {
-  const words = ['Maple', 'Cedar', 'Quartz', 'Harbor', 'Lantern', 'Orbit', 'Kestrel', 'Willow', 'Cobalt', 'Ember', 'Summit', 'Falcon'];
-  const w = words[Math.floor(Math.random() * words.length)];
-  return `${w}-${Math.floor(1000 + Math.random() * 9000)}`;
-}
 
 function facultyTable(faculty) {
   if (!faculty.length) {
@@ -127,15 +121,7 @@ export async function adminDashboardView(root, ctx) {
           <div class="field">
             <label class="label" for="nf-email">Email address</label>
             <input class="input" id="nf-email" name="email" type="email" maxlength="254" placeholder="e.g. ada.rao@college.edu" autocomplete="off" required>
-            <span class="hint">This is the email they will sign in with.</span>
-          </div>
-          <div class="field">
-            <label class="label" for="nf-password">Password</label>
-            <div class="input-row">
-              <input class="input" id="nf-password" name="password" type="text" maxlength="128" placeholder="At least 8 characters" autocomplete="off" required>
-              <button type="button" class="btn btn-secondary" id="nf-generate">${icon('refresh', 15)} Generate</button>
-            </div>
-            <span class="hint">Share it with the faculty member — the password is shown only once.</span>
+            <span class="hint">They’ll sign in with this email and choose their own password on their first sign-in.</span>
           </div>
         </form>`,
       onMount(ctl) {
@@ -143,33 +129,26 @@ export async function adminDashboardView(root, ctx) {
           <button type="button" class="btn btn-secondary" data-x="cancel">Cancel</button>
           <button type="submit" form="faculty-form" class="btn btn-primary" data-x="create">Create faculty</button>`);
         const form = ctl.el.querySelector('#faculty-form');
-        const pwInput = ctl.el.querySelector('#nf-password');
         const createBtn = ctl.actionsEl.querySelector('[data-x="create"]');
 
         ctl.actionsEl.querySelector('[data-x="cancel"]').addEventListener('click', () => ctl.close());
-        ctl.el.querySelector('#nf-generate').addEventListener('click', () => {
-          pwInput.value = randomPassword();
-          pwInput.type = 'text';
-        });
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
           if (createBtn.disabled) return;
           const name = ctl.el.querySelector('#nf-name').value.trim();
           const email = ctl.el.querySelector('#nf-email').value.trim();
-          const password = pwInput.value;
-          if (!name || !email || !password) { ctl.error('Enter the full name, email address and a password.'); return; }
+          if (!name || !email) { ctl.error('Enter the full name and email address.'); return; }
           createBtn.disabled = true;
           createBtn.textContent = 'Creating…';
           ctl.error('');
           try {
-            await api('POST', '/api/admin/faculty', { name, email, password });
+            await api('POST', '/api/admin/faculty', { name, email });
             modal.close();
-            credentialsModal({
+            accountCreatedModal({
               title: 'Faculty account created',
               intro: `<b>${esc(name)}</b> can now sign in at the Faculty workspace.`,
               email: email.trim().toLowerCase(),
-              password,
-              note: 'Share these credentials with the faculty member. The password is shown only once.',
+              note: 'No password was set by you. The first time this faculty member signs in, the password they enter becomes their permanent password.',
             });
             await reload();
           } catch (err) {

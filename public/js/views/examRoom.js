@@ -1,7 +1,7 @@
 import { api, serverNow } from '../api.js';
 import { refresh } from '../core.js';
 import {
-  autoReasonSentence, autoReasonText, esc, fmtClock, fmtCountdown, fmtDateTime, fmtDuration, fmtWindow,
+  autoReasonSentence, autoReasonText, esc, fmtClock, fmtCountdown, fmtDateTime, fmtDuration, fmtWindow, footerCredit,
   icon, openModal, setRole, toast,
 } from '../ui.js';
 
@@ -26,6 +26,7 @@ function messagePage(root, { iconName = 'info', title, text = '', extra = '' }) 
         ${extra}
         <a class="btn btn-secondary" href="/student" data-link>Back to my exams</a>
       </div>
+      ${footerCredit()}
     </div>`;
 }
 
@@ -53,6 +54,7 @@ function renderSubmitted(root, { submission, exam, threshold, resultsReleased })
         </div>
         <div class="final-note">${icon('award', 16)}<span>Your marks and feedback will appear after your faculty releases results for this exam.</span></div>
       </div>
+      ${footerCredit()}
     </div>`;
   window.scrollTo(0, 0);
 }
@@ -90,6 +92,7 @@ function renderBriefing(root, ctx, data) {
         </div>
         <p class="hint centered">The timer starts the moment you click “Start exam”.</p>
       </div>
+      ${footerCredit()}
     </div>`;
 
   const btn = root.querySelector('#start-exam');
@@ -113,7 +116,7 @@ function renderBriefing(root, ctx, data) {
 export async function examRoomView(root, ctx) {
   setRole('student');
   const examId = Number(ctx.params.id);
-  root.innerHTML = `<div class="exam-message-wrap"><div class="exam-message card"><div class="loading-block"><span class="spinner"></span><span>Opening exam…</span></div></div></div>`;
+  root.innerHTML = `<div class="exam-message-wrap"><div class="exam-message card"><div class="loading-block"><span class="spinner"></span><span>Opening exam…</span></div></div>${footerCredit()}</div>`;
 
   let data;
   try {
@@ -263,6 +266,7 @@ function mountRoom(root, ctx, session) {
           </div>
           <button type="button" class="btn btn-primary btn-lg" id="submit-bottom">Submit exam ${icon('send', 16)}</button>
         </div>
+        ${footerCredit()}
       </main>
     </div>
   </div>`;

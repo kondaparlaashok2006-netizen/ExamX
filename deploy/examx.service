@@ -3,7 +3,10 @@
 #   sudo cp /opt/examx/deploy/examx.service /etc/systemd/system/examx.service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now examx
-#   journalctl -u examx -n 60        # first start: prints the one-time admin setup link
+#   journalctl -u examx -n 60        # startup log
+#
+# First use: open /admin/login and sign in with username "admin" — no password
+# is preset, the first sign-in sets it permanently.
 #
 # Put a TLS-terminating reverse proxy (see deploy/Caddyfile) in front of it.
 #
@@ -30,8 +33,6 @@ Environment=NODE_ENV=production
 Environment=HOST=127.0.0.1
 Environment=PORT=3000
 Environment=EXAMX_COOKIE_SECURE=1
-# Public URL used in the one-time setup link printed on first start:
-# Environment=EXAMX_PUBLIC_URL=https://examx.example.com
 # Managed PostgreSQL (recommended for real use):
 # Environment=DATABASE_URL=postgres://user:password@host/dbname?sslmode=require
 # Local embedded PostgreSQL directory, used only when DATABASE_URL is unset:

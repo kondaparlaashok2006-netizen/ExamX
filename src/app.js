@@ -6,6 +6,7 @@ import { openDb } from './db.js';
 import { sweepExpired } from './exams.js';
 import { json, readJsonBody, Router } from './http.js';
 import { registerAdminRoutes } from './routes/admin.js';
+import { registerAssistantRoutes } from './routes/assistant.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerFacultyRoutes } from './routes/faculty.js';
 import { registerStudentRoutes } from './routes/student.js';
@@ -96,18 +97,16 @@ export function createApp({
   databaseUrl,
   now = () => Date.now(),
   publicDir = PUBLIC_DIR,
-  adminEmail,
-  adminPassword,
-  adminName,
   quiet = false,
 } = {}) {
-  const db = openDb(dbPath, { url: databaseUrl, adminEmail, adminPassword, adminName });
+  const db = openDb(dbPath, { url: databaseUrl });
   const router = new Router();
   const deps = { db, now };
   registerAuthRoutes(router, deps);
   registerAdminRoutes(router, deps);
   registerFacultyRoutes(router, deps);
   registerStudentRoutes(router, deps);
+  registerAssistantRoutes(router, deps);
 
   const server = http.createServer((req, res) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);

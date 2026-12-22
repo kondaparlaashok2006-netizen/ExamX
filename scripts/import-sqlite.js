@@ -18,7 +18,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../src/db.js';
-import { metaDel, metaSet, META_SETUP_CODE_HASH, META_SETUP_COMPLETE } from '../src/setup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -70,10 +69,13 @@ const db = openDb(args.to || undefined);
 
 try {
   const occupied = db.prepare(`
-    SELECT (SELECT COUNT(*) FROM admins) + (SELECT COUNT(*) FROM faculty)
-         + (SELECT COUNT(*) FROM students) + (SELECT COUNT(*) FROM exams) AS c
+    SELECT (SELECT COUNT(*) FROM faculty) + (SELECT COUNT(*) FROM students)
+         + (SELECT COUNT(*) FROM exams) AS c
   `).get().c;
-  if (occupied > 0) {
+  // A fresh database always holds the fixed password-less placeholder admin; anything else is occupied.
+  const placeholderOnly = db.prepare('SELECT COUNT(*) AS c FROM admins WHERE password_hash IS NOT NULL').get().c === 0
+    && db.prepare('SELECT COUNT(*) AS c FROM admins').get().c <= 1;
+  if (occupied > 0 || !placeholderOnly) {
     console.error('The target database already contains accounts or exams — refusing to import into it.');
     process.exit(1);
   }
@@ -81,19 +83,26 @@ try {
   const counts = {};
   db.exec('BEGIN');
   try {
+    const srcAdmins = src.prepare('SELECT * FROM admins ORDER BY rowid').all();
+    if (srcAdmins.length) {
+      // Replace the boot placeholder with the imported administrator(s); the first becomes the fixed username 'admin'.
+      db.prepare('DELETE FROM admins WHERE password_hash IS NULL').run();
+    }
     for (const table of TABLES) {
       const cols = src.prepare(`PRAGMA table_info(${table})`).all().map((r) => r.name);
       const rows = src.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all();
       counts[table] = rows.length;
       if (!rows.length) continue;
+      const targetCols = table === 'admins' && !cols.includes('username') ? [...cols, 'username'] : cols;
       const insert = db.prepare(
-        `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+        `INSERT INTO ${table} (${targetCols.join(', ')}) VALUES (${targetCols.map(() => '?').join(', ')})`,
       );
-      for (const row of rows) insert.run(...cols.map((c) => row[c]));
+      for (const row of rows) {
+        const values = cols.map((c) => row[c]);
+        if (targetCols !== cols) values.push(row.id === rows[0].id ? 'admin' : `admin-${row.id}`);
+        insert.run(...values);
+      }
     }
-    // Imported administrators mean setup is complete on this installation.
-    metaSet(db, META_SETUP_COMPLETE, '1');
-    metaDel(db, META_SETUP_CODE_HASH);
     db.exec('COMMIT');
   } catch (err) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }

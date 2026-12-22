@@ -1,21 +1,19 @@
-import { verifyPassword } from '../crypto.js';
+import { verifyPassword, hashPassword } from '../crypto.js';
 import { clearSessionCookie, createSession, destroyRequestSession, setSessionCookie } from '../auth.js';
+import { ADMIN_USERNAME } from '../db.js';
 import { json } from '../http.js';
-import { adminSetupRequired, completeAdminSetup, verifySetupCode } from '../setup.js';
-import { bodyOf, HttpError, reqEmail, reqPassword, reqString } from '../util.js';
+import { bodyOf, HttpError, iso } from '../util.js';
 
 const ROLES = ['admin', 'faculty', 'student'];
 const TABLES = { admin: 'admins', faculty: 'faculty', student: 'students' };
 
-// Simple in-memory brute-force brake: 8 failed attempts per (ip, role, email) per 10 minutes.
+// Simple in-memory brute-force brake: 8 failed attempts per (ip, role, identifier) per 10 minutes.
 const attempts = new Map();
 const WINDOW_MS = 10 * 60 * 1000;
 const MAX_FAILS = 8;
-// Setup codes get their own, slightly larger brake per IP address.
-const MAX_SETUP_FAILS = 10;
 
-function attemptKey(ctx, role, email) {
-  return `${ctx.ip}|${role}|${email}`;
+function attemptKey(ctx, role, identifier) {
+  return `${ctx.ip}|${role}|${identifier}`;
 }
 
 function recordFailure(key, nowMs) {
@@ -25,105 +23,146 @@ function recordFailure(key, nowMs) {
   if (attempts.size > 5000) attempts.clear();
 }
 
-function checkBrake(key, nowMs, max) {
+function checkBrake(key, nowMs) {
   const record = attempts.get(key);
   if (record && record.resetAt <= nowMs) { attempts.delete(key); return; }
-  if (record && record.count >= max) {
-    throw new HttpError(429, 'TOO_MANY_ATTEMPTS', 'Too many failed attempts. Please wait a few minutes and try again.');
+  if (record && record.count >= MAX_FAILS) {
+    throw new HttpError(429, 'TOO_MANY_ATTEMPTS', 'Too many failed sign-in attempts. Please wait a few minutes and try again.');
   }
 }
 
+/** The identifier field is `email` for faculty/students and `username` (accepted as `email` too) for the admin. */
+function identifierOf(body) {
+  const raw = typeof body.username === 'string' ? body.username
+    : typeof body.email === 'string' ? body.email
+      : typeof body.identifier === 'string' ? body.identifier : '';
+  return raw.trim().toLowerCase();
+}
+
+function profileOf(role, user) {
+  if (role === 'admin') {
+    return { id: user.id, role, name: user.name, username: user.username, email: user.email || '' };
+  }
+  if (role === 'student') {
+    return {
+      id: user.id, role, name: user.name, email: user.email,
+      roll_number: user.roll_number, class_section: user.class_section, faculty_id: user.faculty_id,
+    };
+  }
+  return { id: user.id, role, name: user.name, email: user.email };
+}
+
 export function registerAuthRoutes(router, { db, now }) {
-  /* ------------------------------------------------- one-time admin setup */
-
-  router.get('/api/auth/admin/setup-status', (ctx) => {
-    return json(ctx.res, 200, { setup_required: adminSetupRequired(db), server_now: ctx.now });
-  });
-
-  /**
-   * Complete the one-time first-run setup: the caller must present the setup
-   * code printed in the server console at startup and choose the administrator
-   * email and password. Once completed this endpoint answers 409 forever.
-   */
-  router.post('/api/auth/admin/setup', (ctx) => {
-    const nowMs = now();
-    if (!adminSetupRequired(db)) {
-      throw new HttpError(409, 'SETUP_COMPLETE', 'Administrator setup has already been completed for this installation. Sign in with your administrator account instead.');
-    }
-
-    const brakeKey = `setup|${ctx.ip}`;
-    checkBrake(brakeKey, nowMs, MAX_SETUP_FAILS);
-
-    const body = bodyOf(ctx);
-    const code = typeof body.code === 'string' ? body.code : '';
-    if (!verifySetupCode(db, code)) {
-      recordFailure(brakeKey, nowMs);
-      throw new HttpError(403, 'INVALID_SETUP_CODE', 'That setup code is not valid. Use the code printed in the server console when ExamX started.');
-    }
-
-    const name = reqString(body.name, 'name', 'Full name', { max: 80 });
-    const email = reqEmail(body.email);
-    const password = reqPassword(body.password);
-
-    const user = completeAdminSetup(db, { name, email, password, nowMs });
-    attempts.delete(brakeKey);
-
-    const token = createSession(db, 'admin', user.id, nowMs);
-    setSessionCookie(ctx.res, token);
-    return json(ctx.res, 201, { user, server_now: nowMs });
-  });
-
   /* --------------------------------------------------------------- sign in */
 
+  /**
+   * Sign in for any role.
+   *
+   * First sign-in of an account: every account is created without a password
+   * (`password_hash IS NULL`). The first time it signs in with a password of at
+   * least 8 characters, that password is saved as the account's permanent
+   * password — provided it is confirmed (`confirm_password`). If no confirmation
+   * was sent the server answers 409 PASSWORD_SETUP_REQUIRED so the client can
+   * ask for it. From then on the saved password is required; there is no way to
+   * put the account back into the "first sign-in" state.
+   */
   router.post('/api/auth/:role/login', (ctx) => {
     const role = String(ctx.params.role || '').toLowerCase();
     if (!ROLES.includes(role)) throw new HttpError(404, 'NOT_FOUND', 'Unknown sign-in area.');
-    if (role === 'admin' && adminSetupRequired(db)) {
-      throw new HttpError(409, 'SETUP_REQUIRED', 'First-time administrator setup has not been completed yet. Open the setup link printed in the server console.');
-    }
+
     const body = bodyOf(ctx);
-    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const identifier = identifierOf(body);
     const password = typeof body.password === 'string' ? body.password : '';
-    if (!email || !password) throw new HttpError(400, 'VALIDATION_ERROR', 'Email and password are required.');
+    const confirm = typeof body.confirm_password === 'string' ? body.confirm_password
+      : typeof body.confirmPassword === 'string' ? body.confirmPassword : undefined;
+    if (!identifier || !password) {
+      const msg = role === 'admin' ? 'Enter the administrator username and password.'
+        : role === 'student' ? 'Enter your college email (or roll number) and password.'
+          : 'Enter your email address and password.';
+      throw new HttpError(400, 'VALIDATION_ERROR', msg);
+    }
 
     const nowMs = now();
-    const key = attemptKey(ctx, role, email);
-    checkBrake(key, nowMs, MAX_FAILS);
+    const key = attemptKey(ctx, role, identifier);
+    checkBrake(key, nowMs);
 
-    const table = TABLES[role];
-    let user = db.prepare(`SELECT * FROM ${table} WHERE email = ?`).get(email);
-    let ok = Boolean(user && verifyPassword(password, user.password_hash));
+    const badCredentials = () => new HttpError(
+      401,
+      'INVALID_CREDENTIALS',
+      role === 'admin' ? 'Incorrect username or password.' : 'Incorrect email or password.',
+    );
 
-    // Students may also sign in with their roll number (the login form says so).
-    // Roll numbers are unique per faculty only, so when a bare identifier matches
-    // several students we accept the one whose password verifies.
-    if (!ok && role === 'student' && !email.includes('@')) {
-      const candidates = db.prepare('SELECT * FROM students WHERE lower(roll_number) = ?').all(email);
-      const matched = candidates.filter((c) => verifyPassword(password, c.password_hash));
-      if (matched.length === 1) {
-        user = matched[0];
-        ok = true;
-      } else if (matched.length > 1) {
-        throw new HttpError(409, 'AMBIGUOUS_ROLL', 'More than one student matches this roll number. Please sign in with your college email.');
+    // The admin account is always the fixed username `admin`.
+    let user = role === 'admin'
+      ? db.prepare('SELECT * FROM admins WHERE lower(username) = ?').get(identifier)
+      : db.prepare(`SELECT * FROM ${TABLES[role]} WHERE email = ?`).get(identifier);
+
+    // Students may also sign in with their roll number. Roll numbers are unique
+    // per faculty only, so when several students share one, the password decides.
+    if (!user && role === 'student' && !identifier.includes('@')) {
+      const candidates = db.prepare('SELECT * FROM students WHERE lower(roll_number) = ?').all(identifier);
+      if (candidates.length === 1) {
+        user = candidates[0];
+      } else if (candidates.length > 1) {
+        const matched = candidates.filter((c) => c.password_hash && verifyPassword(password, c.password_hash));
+        if (matched.length === 1) {
+          user = matched[0];
+        } else {
+          throw new HttpError(409, 'AMBIGUOUS_ROLL', 'More than one student matches this roll number. Please sign in with your college email.');
+        }
       }
     }
 
-    if (!ok) {
+    if (!user) {
       recordFailure(key, nowMs);
-      throw new HttpError(401, 'INVALID_CREDENTIALS', 'Incorrect email or password.');
+      throw badCredentials();
     }
     if ((role === 'faculty' || role === 'student') && !user.is_active) {
       throw new HttpError(403, 'ACCOUNT_DISABLED', 'This account has been deactivated. Contact your administrator.');
+    }
+
+    /* ------------------------------------- first sign-in: create the password */
+    if (!user.password_hash) {
+      if (password.length < 8) {
+        throw new HttpError(400, 'VALIDATION_ERROR', 'Choose a password with at least 8 characters.', { field: 'password', first_login: true });
+      }
+      if (password.length > 128) {
+        throw new HttpError(400, 'VALIDATION_ERROR', 'The password must be at most 128 characters.', { field: 'password', first_login: true });
+      }
+      if (confirm === undefined || confirm === '') {
+        throw new HttpError(409, 'PASSWORD_SETUP_REQUIRED', 'This is the first sign-in for this account. The password you entered will become its password — type it again to confirm it.', { first_login: true });
+      }
+      if (confirm !== password) {
+        throw new HttpError(400, 'PASSWORD_MISMATCH', 'The two passwords do not match. Please re-enter them.', { field: 'confirm_password', first_login: true });
+      }
+
+      const ts = iso(nowMs);
+      const hash = hashPassword(password);
+      // Guarded by `password_hash IS NULL`: the password can be created once, never again.
+      const changed = role === 'admin'
+        ? db.prepare('UPDATE admins SET password_hash = ?, password_set_at = ? WHERE id = ? AND password_hash IS NULL').run(hash, ts, user.id).changes
+        : db.prepare(`UPDATE ${TABLES[role]} SET password_hash = ?, password_set_at = ?, updated_at = ? WHERE id = ? AND password_hash IS NULL`).run(hash, ts, ts, user.id).changes;
+      if (!changed) {
+        recordFailure(key, nowMs);
+        throw new HttpError(409, 'PASSWORD_ALREADY_SET', 'A password has already been set for this account. Sign in with your password.');
+      }
+      attempts.delete(key);
+
+      const token = createSession(db, role, user.id, nowMs);
+      setSessionCookie(ctx.res, token);
+      return json(ctx.res, 200, { user: profileOf(role, user), first_login: true, server_now: nowMs });
+    }
+
+    /* ------------------------------------------------ normal password sign-in */
+    if (!verifyPassword(password, user.password_hash)) {
+      recordFailure(key, nowMs);
+      throw badCredentials();
     }
     attempts.delete(key);
 
     const token = createSession(db, role, user.id, nowMs);
     setSessionCookie(ctx.res, token);
-
-    const profile = role === 'student'
-      ? { id: user.id, role, name: user.name, email: user.email, roll_number: user.roll_number, class_section: user.class_section, faculty_id: user.faculty_id }
-      : { id: user.id, role, name: user.name, email: user.email };
-    return json(ctx.res, 200, { user: profile, server_now: nowMs });
+    return json(ctx.res, 200, { user: profileOf(role, user), first_login: false, server_now: nowMs });
   });
 
   router.post('/api/auth/logout', (ctx) => {

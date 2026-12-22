@@ -22,8 +22,9 @@ const SHOTS = path.join(__dirname, 'screenshots');
 fs.mkdirSync(SHOTS, { recursive: true });
 fs.rmSync(path.join(SHOTS, 'FAILURE.png'), { force: true });
 
-const ADMIN_EMAIL = 'admin@examx.edu';
+const ADMIN_USERNAME = 'admin';
 const ADMIN_PASS = 'Admin@12345';
+const RAVI_PASS = 'RaviPass!23';
 const FAC_EMAIL = 'ada.rao@college.edu';
 const FAC_PASS = 'Faculty@123';
 
@@ -42,12 +43,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'examx-e2e-'));
-  const app = createApp({
-    dbPath: path.join(tmpDir, 'pgdata'),
-    adminEmail: ADMIN_EMAIL,
-    adminPassword: ADMIN_PASS,
-    quiet: true,
-  });
+  const app = createApp({ dbPath: path.join(tmpDir, 'pgdata'), quiet: true });
   const addr = await app.listen(0);
   const base = `http://127.0.0.1:${addr.port}`;
   console.log(`ExamX e2e server: ${base}`);
@@ -75,12 +71,34 @@ async function main() {
     await page.click('[data-action="logout"]');
     await page.waitForSelector('.landing .hero-title');
   };
-  const login = async (role, email, password) => {
+  const login = async (role, email, password, { first = false } = {}) => {
     await page.goto(`${base}/${role}/login`);
     await page.waitForSelector('#login-form');
     await page.fill('#login-email', email);
     await page.fill('#login-password', password);
     await page.click('#login-submit');
+    if (first) {
+      // First sign-in of an account: the password just typed must be confirmed, then it becomes permanent.
+      await page.waitForSelector('#confirm-field:not([hidden])');
+      await page.waitForSelector('#first-note:not([hidden])');
+      await page.fill('#login-confirm', password);
+      await page.click('#login-submit');
+    }
+  };
+  const FOOTER = '© ExamX — built by NIGHT';
+  const footerText = async () => (await page.textContent('.site-foot')).trim();
+  const askAssistant = async (question, { expect } = {}) => {
+    await page.waitForSelector('#assistant-fab');
+    if (!(await page.locator('#assistant-panel').isVisible())) await page.click('#assistant-fab');
+    await page.waitForSelector('#assistant-panel:not([hidden])');
+    const before = await page.locator('.assistant-bot:not(.assistant-typing)').count();
+    await page.fill('#assistant-input', question);
+    await page.click('#assistant-send');
+    await page.waitForFunction((n) => document.querySelectorAll('.assistant-bot:not(.assistant-typing)').length > n, before);
+    const replies = await page.locator('.assistant-bot:not(.assistant-typing) .assistant-msg-text').allTextContents();
+    const reply = replies[replies.length - 1];
+    if (expect) assert.match(reply, expect, `assistant reply to "${question}" was: ${reply}`);
+    return reply;
   };
 
   try {
@@ -90,6 +108,8 @@ async function main() {
     await page.waitForSelector('.hero-title');
     assert.match(await page.textContent('.hero-title'), /Exams, without/);
     assert.equal(await page.locator('.role-card').count(), 3);
+    assert.equal(await footerText(), FOOTER);
+    assert.ok(!(await page.textContent('.landing')).includes('Online SA Examination'), 'the old watermark tag is gone');
     await shot('01-landing');
 
     step('Role guard: unauthenticated visitor is sent to the matching login');
@@ -97,36 +117,44 @@ async function main() {
     await page.waitForURL(/\/faculty\/login\?next=/);
     await page.waitForSelector('#login-form');
 
-    step('Admin login screen rejects a wrong password with a readable error');
+    step('Admin login screen shows the fixed username; first sign-in asks to confirm the chosen password');
     await page.goto(`${base}/admin/login`);
     await page.waitForSelector('#login-form');
+    assert.equal(await page.getAttribute('#login-email', 'placeholder'), 'admin');
+    assert.equal((await page.textContent('label[for="login-email"]')).trim(), 'Username');
+    assert.equal(await footerText(), FOOTER);
     await shot('02-login-admin');
-    await page.fill('#login-email', ADMIN_EMAIL);
-    await page.fill('#login-password', 'wrong-password');
-    await page.click('#login-submit');
-    await page.waitForSelector('#login-error:not([hidden])');
-    assert.match(await page.textContent('#login-error'), /Incorrect email or password/i);
-
-    /* ------------------------------------------------------------------ admin */
-    step('Admin signs in and sees the empty faculty dashboard');
+    await page.fill('#login-email', ADMIN_USERNAME);
     await page.fill('#login-password', ADMIN_PASS);
     await page.click('#login-submit');
+    await page.waitForSelector('#confirm-field:not([hidden])');
+    await page.waitForSelector('#first-note:not([hidden])');
+    assert.match(await page.textContent('#first-note'), /First sign-in for this account/);
+    assert.equal((await page.textContent('#login-submit')).trim(), 'Create password & sign in');
+    await page.fill('#login-confirm', ADMIN_PASS);
+    await shot('02b-admin-first-sign-in');
+    await page.click('#login-submit');
     await page.waitForURL(/\/admin$/);
+
+    /* ------------------------------------------------------------------ admin */
+    step('Admin is signed in and sees the empty faculty dashboard');
     await page.waitForSelector('.page-title');
     assert.equal((await page.textContent('.page-title')).trim(), 'Faculty accounts');
     assert.match(await page.textContent('#faculty-table'), /No faculty accounts yet/);
+    assert.equal(await footerText(), FOOTER);
     await shot('03-admin-empty');
 
-    step('Admin creates a faculty account (credentials modal shown once)');
+    step('Admin creates a faculty account — no password is set; the first sign-in will choose it');
     await page.click('#new-faculty');
     await page.waitForSelector('#faculty-form');
+    assert.equal(await page.locator('#nf-password').count(), 0, 'admin does not set a faculty password');
     await page.fill('#nf-name', 'Dr. Ada Rao');
     await page.fill('#nf-email', FAC_EMAIL);
-    await page.fill('#nf-password', FAC_PASS);
     await page.click('.modal-actions [data-x="create"]');
     await page.waitForSelector('.cred-box');
-    assert.equal((await page.textContent('.cred-password')).trim(), FAC_PASS);
-    assert.match(await page.textContent('.cred-box'), new RegExp(FAC_EMAIL.replace('.', '\\.')));
+    assert.equal((await page.locator('.cred-box .cred-value').first().textContent()).trim(), FAC_EMAIL);
+    assert.equal(await page.locator('.cred-password').count(), 0, 'no password is ever shown');
+    assert.match(await page.textContent('.modal'), /first time this faculty member signs in/i);
     await shot('04-admin-credentials');
     await page.click('.modal-actions [data-x="done"]');
     await page.waitForSelector('#faculty-table tbody tr');
@@ -144,7 +172,7 @@ async function main() {
     await logout();
 
     /* ---------------------------------------------------------------- faculty */
-    step('Faculty cannot sign in on the student screen; signs in on the faculty screen');
+    step('Faculty cannot sign in on the student screen; first faculty sign-in sets the faculty password');
     await page.goto(`${base}/student/login`);
     await page.waitForSelector('#login-form');
     await page.fill('#login-email', FAC_EMAIL);
@@ -153,18 +181,27 @@ async function main() {
     await page.waitForSelector('#login-error:not([hidden])');
     assert.match(await page.textContent('#login-error'), /Incorrect email or password/i);
 
-    await login('faculty', FAC_EMAIL, FAC_PASS);
+    await login('faculty', FAC_EMAIL, FAC_PASS, { first: true });
     await page.waitForURL(/\/faculty$/);
     await page.waitForSelector('.page-title');
     assert.equal((await page.textContent('.page-title')).trim(), 'Exams');
     assert.match(await page.textContent('.main'), /No exams yet/);
+    assert.equal(await footerText(), FOOTER);
+    assert.ok(await page.locator('#assistant-fab').isVisible(), 'faculty have the assistant widget');
     await shot('06-faculty-empty');
 
-    step('Faculty adds two students; email auto-derives from roll number; default password generated');
+    step('Faculty asks the assistant how to create an exam');
+    const facAnswer = await askAssistant('How do I create an exam?', { expect: /New exam/i });
+    assert.match(facAnswer, /Exams/);
+    await shot('06b-faculty-assistant');
+    await page.click('#assistant-close');
+
+    step('Faculty adds two students; email auto-derives from roll number; no passwords are set');
     await page.click('.nav-item[href="/faculty/students"]');
     await page.waitForSelector('#add-student');
     await page.click('#add-student');
     await page.waitForSelector('#student-form');
+    assert.equal(await page.locator('#as-password').count(), 0, 'faculty never sets a student password');
     await page.fill('#as-name', 'Ravi Kumar');
     await page.fill('#as-roll', '21X1A0501');
     assert.equal(await page.inputValue('#as-email'), '21x1a0501@college.edu', 'email should auto-fill from roll number');
@@ -173,9 +210,9 @@ async function main() {
     await page.click('.modal-actions [data-x="create"]');
     await page.waitForSelector('.cred-box');
     const raviEmail = (await page.locator('.cred-box .cred-value').nth(0).textContent()).trim();
-    const raviPass = (await page.textContent('.cred-password')).trim();
     assert.equal(raviEmail, '21x1a0501@college.edu');
-    assert.match(raviPass, /^[A-Za-z]+-\d{4}$/);
+    assert.equal(await page.locator('.cred-password').count(), 0, 'no password is ever shown');
+    assert.match(await page.textContent('.modal'), /first time this student signs in/i);
     await shot('08-student-credentials');
     await page.click('.modal-actions [data-x="done"]');
 
@@ -185,13 +222,13 @@ async function main() {
     await page.fill('#as-name', 'Sita Reddy');
     await page.fill('#as-roll', '21X1A0502');
     await page.fill('#as-section', 'CSE-A');
-    await page.fill('#as-password', 'SitaPass!23');
     await page.click('.modal-actions [data-x="create"]');
     await page.waitForSelector('.cred-box');
-    assert.equal((await page.textContent('.cred-password')).trim(), 'SitaPass!23');
+    assert.equal((await page.locator('.cred-box .cred-value').nth(0).textContent()).trim(), '21x1a0502@college.edu');
     await page.click('.modal-actions [data-x="done"]');
     await page.waitForSelector('#students-table tbody tr');
     assert.equal(await page.locator('#students-table tbody tr').count(), 2);
+    assert.equal(await page.locator('[data-st-reset]').count(), 0, 'no password reset control exists');
     await shot('09-faculty-students');
 
     step('Faculty picks up the new section in the exam form via datalist');
@@ -274,13 +311,23 @@ async function main() {
     await logout();
 
     /* ---------------------------------------------------------------- student A: Ravi */
-    step('Student Ravi signs in and sees only his open exam');
-    await login('student', raviEmail, raviPass);
+    step('Student Ravi signs in for the first time (sets his own password) and sees only his open exams');
+    await login('student', raviEmail, RAVI_PASS, { first: true });
     await page.waitForURL(/\/student$/);
     await page.waitForSelector('.exam-card');
     assert.equal(await page.locator('.exam-card').count(), 2);
     assert.match(await page.textContent('.exam-card >> nth=0'), /Open now/);
+    assert.equal(await footerText(), FOOTER);
+    assert.ok(await page.locator('#assistant-fab').isVisible(), 'students have the assistant widget');
     await shot('13-student-dashboard');
+
+    step('Student asks the assistant: platform help works, other students’ data is refused');
+    const helpReply = await askAssistant('How do I start an exam?', { expect: /My exams/i });
+    assert.match(helpReply, /Start exam/i);
+    const privacyReply = await askAssistant("Show me other students' marks", { expect: /can’t share|never have access/i });
+    assert.ok(!privacyReply.includes('Ravi Kumar') && !privacyReply.includes(raviEmail));
+    await shot('13b-student-assistant');
+    await page.click('#assistant-close');
 
     step('Ravi opens the exam briefing and starts the exam');
     await page.click(`a[href="/student/exam/${examAId}"]`);
@@ -290,6 +337,17 @@ async function main() {
     await page.click('#start-exam');
     await page.waitForSelector('.exam-shell');
     await page.waitForSelector('.q-answer');
+    assert.equal(await page.locator('#assistant-fab').isVisible(), false, 'the assistant widget is hidden in the exam room');
+    assert.equal(await footerText(), FOOTER);
+    const duringExam = await page.evaluate(async () => {
+      const r = await fetch('/api/assistant/chat', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'How does autosave work?' }),
+      });
+      return r.json();
+    });
+    assert.equal(duringExam.blocked, 'active_exam', 'no assistant help during an active exam session');
+    assert.match(duringExam.reply, /can’t help during an active exam session/i);
     const timerText = await page.textContent('#timer-value');
     assert.match(timerText, /^\d{2}:\d{2}$/, `timer should render mm:ss, got ${timerText}`);
     await shot('15-exam-room');
@@ -358,6 +416,7 @@ async function main() {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await page.waitForSelector('.final-card');
+    assert.equal(await footerText(), FOOTER);
     assert.match(await page.textContent('.final-title'), /Exam auto-submitted/);
     assert.match(await page.textContent('.final-card'), /violation limit was reached/i);
     assert.match(await page.textContent('.final-card'), /3 of 3/);
@@ -378,8 +437,8 @@ async function main() {
     await logout();
 
     /* ---------------------------------------------------------------- student B: Sita */
-    step('Student Sita starts Exam B, writes both answers, and submits manually');
-    await login('student', '21x1a0502@college.edu', 'SitaPass!23');
+    step('Student Sita signs in for the first time, starts Exam B, writes both answers, and submits manually');
+    await login('student', '21x1a0502@college.edu', 'SitaPass!23', { first: true });
     await page.waitForURL(/\/student$/);
     await page.waitForSelector(`a[href="/student/exam/${examBId}"]`);
     await page.click(`a[href="/student/exam/${examBId}"]`);
@@ -488,10 +547,22 @@ async function main() {
     await confirmOk();
     await page.waitForSelector('.release-done');
 
-    step('Admin oversight now lists classes and exams read-only');
+    step('Admin signs in again: a wrong password is refused and the saved password is required');
     await logout();
-    await login('admin', ADMIN_EMAIL, ADMIN_PASS);
+    await page.goto(`${base}/admin/login`);
+    await page.waitForSelector('#login-form');
+    await page.fill('#login-email', ADMIN_USERNAME);
+    await page.fill('#login-password', 'wrong-password');
+    await page.click('#login-submit');
+    await page.waitForSelector('#login-error:not([hidden])');
+    assert.match(await page.textContent('#login-error'), /Incorrect username or password/i);
+    assert.equal(await page.locator('#confirm-field').isHidden(), true, 'a set password never reopens first sign-in');
+    await page.fill('#login-password', ADMIN_PASS);
+    await page.click('#login-submit');
     await page.waitForURL(/\/admin$/);
+    await page.waitForSelector('.nav-item[href="/admin/oversight"]');
+
+    step('Admin oversight now lists classes and exams read-only');
     await page.click('.nav-item[href="/admin/oversight"]');
     await page.waitForSelector('.oversight-card');
     const oversight = await page.textContent('.oversight-list');
@@ -504,7 +575,7 @@ async function main() {
 
     /* ---------------------------------------------------------------- results */
     step('Ravi signs in: score visible, results page shows marks, answer and comment');
-    await login('student', raviEmail, raviPass);
+    await login('student', raviEmail, RAVI_PASS);
     await page.waitForURL(/\/student$/);
     await page.waitForSelector(`a[href="/student/results/${examAId}"]`);
     const cardA = await page.textContent(`.exam-card:has(a[href="/student/results/${examAId}"])`);
@@ -541,57 +612,56 @@ async function main() {
     await page.goto(`${base}/admin/oversight`);
     await page.waitForURL(/\/student$/);
 
-    /* -------------------------------------------------- one-time admin setup */
-    step('Fresh deployment: the admin sign-in leads to the one-time setup page');
+    /* ------------------------------------------ fresh deployment: first sign-in */
+    step('Fresh deployment: fixed username admin with no password — first sign-in sets it once, then it is required');
     const freshDir = path.join(tmpDir, 'fresh');
     const freshApp = createApp({ dbPath: path.join(freshDir, 'pgdata'), quiet: true });
     try {
+      const boot = freshApp.db.prepare('SELECT username, password_hash, password_set_at FROM admins').all();
+      assert.equal(boot.length, 1);
+      assert.equal(boot[0].username, 'admin');
+      assert.equal(boot[0].password_hash, null, 'no password ships with the code or is seeded at boot');
+      assert.equal(boot[0].password_set_at, null);
+
       const freshAddr = await freshApp.listen(0);
       const freshBase = `http://127.0.0.1:${freshAddr.port}`;
-      const setupCode = freshApp.db.bootSetup.code;
       await context.clearCookies();
       await page.goto(`${freshBase}/admin/login`);
-      await page.waitForURL(/\/admin\/setup$/);
-      await page.waitForSelector('#setup-form');
-
-      // The link printed in the server console prefills the setup code.
-      await page.goto(`${freshBase}/admin/setup?code=${encodeURIComponent(setupCode)}`);
-      await page.waitForSelector('#setup-form');
-      await page.waitForFunction((code) => document.querySelector('#setup-code').value === code, setupCode);
-      await shot('31-admin-setup');
-
-      // A wrong setup code is refused and nothing is created.
-      await page.fill('#setup-code', 'AAAA-BBBB-CCCC-DDDD');
-      await page.fill('#setup-name', 'Registrar');
-      await page.fill('#setup-email', 'registrar@college.edu');
-      await page.fill('#setup-password', 'Registrar-Pass-2026');
-      await page.fill('#setup-confirm', 'Registrar-Pass-2026');
-      await page.click('#setup-submit');
-      await page.waitForSelector('#setup-error:not([hidden])');
-      assert.match(await page.textContent('#setup-error'), /setup code is not valid/i);
-
-      // Mismatched confirmation is caught before sending anything.
-      await page.fill('#setup-code', setupCode);
-      await page.fill('#setup-confirm', 'Different-Pass-99');
-      await page.click('#setup-submit');
-      assert.match(await page.textContent('#setup-error'), /do not match/i);
-
-      // With the real code the administrator is created and signed in.
-      await page.fill('#setup-confirm', 'Registrar-Pass-2026');
-      await page.click('#setup-submit');
+      await page.waitForSelector('#login-form');
+      await page.fill('#login-email', 'admin');
+      await page.fill('#login-password', 'Fresh-Admin-2026');
+      await page.click('#login-submit');
+      await page.waitForSelector('#confirm-field:not([hidden])');
+      // Mismatched confirmation is caught before the password is saved.
+      await page.fill('#login-confirm', 'Different-Pass-99');
+      await page.click('#login-submit');
+      await page.waitForSelector('#login-error:not([hidden])');
+      assert.match(await page.textContent('#login-error'), /do not match/i);
+      await page.fill('#login-confirm', 'Fresh-Admin-2026');
+      await page.click('#login-submit');
       await page.waitForURL(/\/admin$/);
       await page.waitForSelector('.page-title');
       assert.equal((await page.textContent('.page-title')).trim(), 'Faculty accounts');
-      await shot('32-admin-setup-done');
+      await shot('31-admin-first-sign-in');
       await logout();
 
-      step('After setup: the setup page is closed and the new administrator signs in normally');
-      await context.clearCookies();
+      // The old setup wizard page no longer exists.
       await page.goto(`${freshBase}/admin/setup`);
-      await page.waitForURL(/\/admin\/login$/);
+      await page.waitForSelector('.exam-message-title');
+      assert.match(await page.textContent('.exam-message-title'), /Page not found/);
+      assert.equal(await footerText(), FOOTER);
+      await shot('32-not-found');
+
+      // From now on only the saved password works; the first-sign-in step cannot be re-triggered.
+      await page.goto(`${freshBase}/admin/login`);
       await page.waitForSelector('#login-form');
-      await page.fill('#login-email', 'registrar@college.edu');
-      await page.fill('#login-password', 'Registrar-Pass-2026');
+      await page.fill('#login-email', 'admin');
+      await page.fill('#login-password', 'Another-Pass-2026');
+      await page.click('#login-submit');
+      await page.waitForSelector('#login-error:not([hidden])');
+      assert.match(await page.textContent('#login-error'), /Incorrect username or password/i);
+      assert.equal(await page.locator('#confirm-field').isHidden(), true, 'the first sign-in step is never reopened');
+      await page.fill('#login-password', 'Fresh-Admin-2026');
       await page.click('#login-submit');
       await page.waitForURL(/\/admin$/);
       await page.waitForSelector('.page-title');

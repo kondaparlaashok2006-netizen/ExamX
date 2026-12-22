@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import {
-  confirmDialog, credentialsModal, emptyBlock, esc, examStatusChip, fmtDate, fmtDuration, fmtTimeShort,
+  accountCreatedModal, confirmDialog, emptyBlock, esc, examStatusChip, fmtDate, fmtDuration, fmtTimeShort,
   icon, initials, loadingBlock, openModal, progressBar, shell, statCard, toast,
 } from '../ui.js';
 
@@ -123,7 +123,6 @@ export async function facultyStudentsView(root, ctx) {
         <td class="num">${st.attempt_count}</td>
         <td class="cell-actions cell-actions-tight">
           <button type="button" class="btn btn-sm btn-ghost" data-st-edit="${st.id}">${icon('edit', 14)} Edit</button>
-          <button type="button" class="btn btn-sm btn-ghost" data-st-reset="${st.id}">${icon('key', 14)} Reset password</button>
           ${st.is_active
     ? `<button type="button" class="btn btn-sm btn-ghost btn-ghost-danger" data-st-off="${st.id}">Deactivate</button>`
     : `<button type="button" class="btn btn-sm btn-ghost" data-st-on="${st.id}">Reactivate</button>`}
@@ -134,7 +133,7 @@ export async function facultyStudentsView(root, ctx) {
       ? emptyBlock({
         iconName: 'users',
         title: 'No students yet',
-        text: 'Add the students in your class. Each student signs in with their college email (or roll number) and the password you set for them.',
+        text: 'Add the students in your class. Each student signs in with their college email (or roll number) and chooses their own password on first sign-in.',
         action: `<button type="button" class="btn btn-primary" id="add-student-empty">${icon('plus', 16)} Add your first student</button>`,
       })
       : (students.length
@@ -149,7 +148,7 @@ export async function facultyStudentsView(root, ctx) {
       active: 'students',
       eyebrow: 'Faculty workspace',
       title: 'Students',
-      subtitle: `${data.students.length} student${data.students.length === 1 ? '' : 's'}${sections.length ? ` across ${sections.length} class${sections.length === 1 ? '' : 'es'}` : ''}. Students sign in with the email (or roll number) and password you set — they cannot register themselves.`,
+      subtitle: `${data.students.length} student${data.students.length === 1 ? '' : 's'}${sections.length ? ` across ${sections.length} class${sections.length === 1 ? '' : 'es'}` : ''}. Students sign in with their college email (or roll number) and set their own password on first sign-in — they cannot register themselves.`,
       actions: `<button type="button" class="btn btn-primary" id="add-student">${icon('plus', 16)} Add student</button>`,
       content: `
         <section class="card">
@@ -181,7 +180,6 @@ export async function facultyStudentsView(root, ctx) {
     if (addBtn) addBtn.addEventListener('click', openAddModal);
 
     root.querySelectorAll('[data-st-edit]').forEach((btn) => btn.addEventListener('click', () => openEditModal(Number(btn.dataset.stEdit))));
-    root.querySelectorAll('[data-st-reset]').forEach((btn) => btn.addEventListener('click', () => openResetModal(Number(btn.dataset.stReset))));
     root.querySelectorAll('[data-st-off]').forEach((btn) => btn.addEventListener('click', async () => {
       const st = data.students.find((x) => x.id === Number(btn.dataset.stOff));
       const ok = await confirmDialog({
@@ -240,11 +238,7 @@ export async function facultyStudentsView(root, ctx) {
             <input class="input" id="as-email" type="email" maxlength="254" placeholder="21x1a0501@college.edu" autocomplete="off" required>
             <span class="hint">Filled from the roll number automatically — edit it if your college uses a different format.</span>
           </div>
-          <div class="field">
-            <label class="label" for="as-password">Password <span class="label-opt">(optional)</span></label>
-            <input class="input" id="as-password" maxlength="128" placeholder="Leave blank to generate a password" autocomplete="off">
-            <span class="hint">At least 8 characters if you set one yourself.</span>
-          </div>
+          <div class="notice notice-info">${icon('key', 16)}<div>No password is set here. On their first sign-in, the student chooses their own password — it becomes permanent and can’t be viewed by anyone.</div></div>
         </form>`,
       onMount(ctl) {
         ctl.setActions(`
@@ -279,8 +273,6 @@ export async function facultyStudentsView(root, ctx) {
             email: email.value.trim(),
             class_section: ctl.el.querySelector('#as-section').value.trim(),
           };
-          const pw = ctl.el.querySelector('#as-password').value;
-          if (pw) payload.password = pw;
           if (!payload.name || !payload.roll_number || !payload.email || !payload.class_section) {
             ctl.error('Fill in the name, roll number, email and class / section.');
             return;
@@ -291,14 +283,11 @@ export async function facultyStudentsView(root, ctx) {
           try {
             const res = await api('POST', '/api/faculty/students', payload);
             modal.close();
-            credentialsModal({
+            accountCreatedModal({
               title: 'Student account created',
               intro: `<b>${esc(payload.name)}</b> can now sign in at the Student workspace.`,
               email: res.student.email,
-              password: res.password,
-              note: res.password_generated
-                ? 'A password was generated. Share it with the student — it is shown only once.'
-                : 'Share this password with the student — it is shown only once.',
+              note: 'No password was set by you. The first time this student signs in, the password they enter becomes their permanent password.',
             });
             await reload();
           } catch (err) {
@@ -353,54 +342,6 @@ export async function facultyStudentsView(root, ctx) {
           } catch (err) {
             ctl.error(err.message);
             saveBtn.disabled = false;
-          }
-        });
-      },
-    });
-  }
-
-  function openResetModal(id) {
-    const st = data.students.find((x) => x.id === id);
-    if (!st) return;
-    const modal = openModal({
-      title: 'Reset password',
-      body: `
-        <p class="modal-text">Set a new password for <b>${esc(st.name)}</b> (${esc(st.roll_number)}). Their current password and any active sessions stop working immediately.</p>
-        <form id="reset-form" class="form-stack" novalidate>
-          <div class="field">
-            <label class="label" for="rs-password">New password <span class="label-opt">(optional)</span></label>
-            <input class="input" id="rs-password" maxlength="128" placeholder="Leave blank to generate a strong password" autocomplete="off">
-            <span class="hint">At least 8 characters if you set one yourself.</span>
-          </div>
-        </form>`,
-      onMount(ctl) {
-        ctl.setActions(`
-          <button type="button" class="btn btn-secondary" data-x="cancel">Cancel</button>
-          <button type="submit" form="reset-form" class="btn btn-primary" data-x="reset">Reset password</button>`);
-        const form = ctl.el.querySelector('#reset-form');
-        const btn = ctl.actionsEl.querySelector('[data-x="reset"]');
-        ctl.actionsEl.querySelector('[data-x="cancel"]').addEventListener('click', () => ctl.close());
-        form.addEventListener('submit', async (e) => {
-          e.preventDefault();
-          if (btn.disabled) return;
-          const pw = ctl.el.querySelector('#rs-password').value;
-          btn.disabled = true;
-          btn.textContent = 'Resetting…';
-          ctl.error('');
-          try {
-            const res = await api('POST', `/api/faculty/students/${id}/reset-password`, pw ? { password: pw } : {});
-            modal.close();
-            credentialsModal({
-              title: 'Password reset',
-              intro: `<b>${esc(st.name)}</b>’s old password and sessions no longer work. Share the new password:`,
-              email: st.email,
-              password: res.password,
-            });
-            await reload();
-          } catch (err) {
-            ctl.error(err.message);
-            btn.disabled = false;
-            btn.textContent = 'Reset password';
           }
         });
       },
