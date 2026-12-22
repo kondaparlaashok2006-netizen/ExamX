@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "ExamX — online essay examination platform with Admin, Faculty and Student roles.",
+  "license": "Unlicense",
   "type": "module",
   "engines": {
     "node": ">=22.5"
