@@ -84,6 +84,8 @@ Because the database is a separate managed service reached over the network:
 
 Queries go through a small worker-thread bridge (`src/db-bridge.js` + `src/db-worker.js`) that keeps the app's synchronous data-access API and adds: `?` → `$n` placeholder translation, `RETURNING id` for inserts, `int8`/`numeric` → number parsing, and one automatic reconnect when a managed database closes an idle connection.
 
+Boot (schema creation, idempotent migrations and the fixed `admin` account) runs in one transaction holding a PostgreSQL advisory lock (`pg_advisory_xact_lock`). PostgreSQL's `CREATE TABLE IF NOT EXISTS` is not safe against concurrent sessions, and serverless platforms routinely cold-start several instances at the same moment; the lock lets the first instance create the schema while the others wait, then find everything already in place — no `pg_type` unique-index collisions on the first requests of a fresh deployment.
+
 ### Importing data from ExamX 1.0 (SQLite)
 
 Earlier versions kept data in `data/examx.db`. To move it into PostgreSQL (local directory or `DATABASE_URL`):

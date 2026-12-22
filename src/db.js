@@ -189,6 +189,22 @@ export function isPostgresUrl(value) {
 }
 
 /**
+ * Transaction-scoped advisory lock held while the schema, migrations and the
+ * fixed admin account are (re)created at boot.
+ *
+ * PostgreSQL's CREATE TABLE IF NOT EXISTS is not safe against concurrent
+ * sessions: when two instances cold-start at the same moment (serverless
+ * platforms routinely do, e.g. Vercel functions handling the first requests in
+ * parallel) the simultaneous creates collide on pg_type's unique index
+ * (SQLSTATE 23505, "duplicate key value violates unique constraint
+ * pg_type_typname_nsp_index"). Taking one lock for the whole boot serialises
+ * them: the first instance creates everything, the others then see the schema
+ * already in place and every statement becomes a no-op. The lock is released
+ * automatically when the transaction commits or rolls back.
+ */
+const BOOT_LOCK_KEY = 1163411790;
+
+/**
  * Open (and initialise) the ExamX database.
  *
  * target:
@@ -230,14 +246,22 @@ export function openDb(target, { url } = {}) {
   };
 
   try {
-    db.exec(SCHEMA);
-    db.exec(MIGRATIONS);
+    db.exec('BEGIN');
+    try {
+      db.exec(`SELECT pg_advisory_xact_lock(${BOOT_LOCK_KEY})`);
+      db.exec(SCHEMA);
+      db.exec(MIGRATIONS);
 
-    // Ensure the one fixed administrator account exists — with no password.
-    const existing = db.prepare('SELECT id FROM admins WHERE lower(username) = ?').get(ADMIN_USERNAME);
-    if (!existing) {
-      db.prepare('INSERT INTO admins (username, name, email, password_hash, created_at) VALUES (?, ?, NULL, NULL, ?)')
-        .run(ADMIN_USERNAME, 'ExamX Administrator', new Date().toISOString());
+      // Ensure the one fixed administrator account exists — with no password.
+      const existing = db.prepare('SELECT id FROM admins WHERE lower(username) = ?').get(ADMIN_USERNAME);
+      if (!existing) {
+        db.prepare('INSERT INTO admins (username, name, email, password_hash, created_at) VALUES (?, ?, NULL, NULL, ?)')
+          .run(ADMIN_USERNAME, 'ExamX Administrator', new Date().toISOString());
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* connection already gone */ }
+      throw err;
     }
   } catch (err) {
     try { db.close(); } catch { /* ignore */ }
