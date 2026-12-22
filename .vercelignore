@@ -1,0 +1,13 @@
+# Files the Vercel CLI uploads nothing of. Git-based deploys already skip
+# data/, node_modules/ and .zwork/ (git-ignored), but the CLI uploads working
+# tree files, so local data must be excluded here too.
+data/
+tests/
+scripts/
+deploy/
+.zwork/
+.scratch-*/
+node_modules/
+*.log
+*.db
+.DS_Store

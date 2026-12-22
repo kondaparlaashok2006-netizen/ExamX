@@ -88,11 +88,18 @@ function isConnectionError(err) {
 
 /* ------------------------------------------------------------------ PGlite */
 
+// The embedded engine is only used for local development and tests. Its
+// package name is resolved at runtime so deploy bundlers (e.g. Vercel's file
+// tracer) do not pull the multi-megabyte PGlite WASM package — nor sweep the
+// project tree for its data files — into a cloud function that talks to
+// managed PostgreSQL through `pg`.
+const PGLITE_PACKAGE = process.env.EXAMX_PGLITE_PACKAGE || '@electric-sql/pglite';
+
 let driver = null;
 let inTx = false;
 
 async function openPglite(dataDir) {
-  const { PGlite } = await import('@electric-sql/pglite');
+  const { PGlite } = await import(PGLITE_PACKAGE);
   const memory = !dataDir || dataDir === ':memory:';
   if (!memory) fs.mkdirSync(path.resolve(dataDir), { recursive: true });
   const pg = memory ? new PGlite() : new PGlite(path.resolve(dataDir));

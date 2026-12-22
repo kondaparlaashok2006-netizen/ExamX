@@ -108,7 +108,11 @@ export function createApp({
   registerStudentRoutes(router, deps);
   registerAssistantRoutes(router, deps);
 
-  const server = http.createServer((req, res) => {
+  /**
+   * The request handler shared by the local HTTP server below and by the
+   * Vercel serverless entry (api/index.js): one function for API + static files.
+   */
+  const handler = (req, res) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
     res.setHeader('X-Server-Time', String(now()));
 
@@ -126,10 +130,13 @@ export function createApp({
       return;
     }
     serveStatic(req, res, publicDir, url.pathname);
-  });
+  };
+
+  const server = http.createServer(handler);
 
   return {
     server,
+    handler,
     db,
     router,
     /** Start listening on an ephemeral port (used by tests). */

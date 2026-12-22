@@ -46,6 +46,9 @@ Operator recovery: `npm run admin:reset` writes a new password hash for username
 | `DATABASE_URL`          | unset                                      | **Managed PostgreSQL connection string** (`postgres://user:pass@host/db?sslmode=require`). When set, all data lives in that database. |
 | `EXAMX_DB`              | `data/pgdata`                              | Local directory for the embedded PostgreSQL database (used only when `DATABASE_URL` is unset), or a `postgres://` URL |
 | `EXAMX_COOKIE_SECURE`   | unset                                      | Set to `1` when serving over HTTPS to add `Secure` to the session cookie |
+| `VERCEL`                | set by Vercel                              | Detected automatically on Vercel: without `DATABASE_URL` the function answers `503 SERVICE_UNAVAILABLE` with a configuration message instead of using the embedded database |
+
+On Vercel only `DATABASE_URL` (required) and `EXAMX_COOKIE_SECURE=1` (recommended) need to be set; `PORT`, `HOST` and `EXAMX_DB` do not apply to the serverless function.
 
 ### Scripts
 
@@ -55,7 +58,7 @@ Operator recovery: `npm run admin:reset` writes a new password hash for username
 | `npm run dev`         | `node --watch server.js` (restarts on change)                             |
 | `npm run admin:reset` | Rotates the admin password for username `admin` (prints a strong generated password once, or sets `-- --password …`) and signs admin sessions out; never reopens first sign-in |
 | `npm run db:import`   | One-time import of an old ExamX 1.0 SQLite database (`-- --from data/examx.db --to <dir|url>`) into PostgreSQL |
-| `npm test`            | API/integration test suite (`node --test tests/api.test.js`, 39 tests)  |
+| `npm test`            | API/integration test suite (`node --test tests/api.test.js`, 41 tests)  |
 | `npm run test:e2e`    | Full browser walkthrough with Playwright + Microsoft Edge (36 steps)    |
 
 The E2E test resolves `playwright` via Node module resolution and launches the installed Edge (`channel: 'msedge'`); it needs Playwright available to the project or globally but does not add it as a project dependency.
@@ -70,13 +73,13 @@ ExamX runs the same code and the same schema on two PostgreSQL engines:
 
 | Situation | Engine | How |
 | --------- | ------ | --- |
-| **Deployment / production** | **Managed PostgreSQL** (any standard provider) | Set `DATABASE_URL` — the app connects with `pg` (node-postgres). Works with Neon, Supabase, Amazon RDS / Aurora, Google Cloud SQL, Azure Database for PostgreSQL, Render Postgres, Railway, Fly Postgres, or any Postgres 13+ server. |
+| **Deployment / production** | **Managed PostgreSQL** (any standard provider) | Set `DATABASE_URL` — the app connects with `pg` (node-postgres). Works with Neon, Supabase, Prisma Postgres, Amazon RDS / Aurora, Google Cloud SQL, Azure Database for PostgreSQL, Render Postgres, Railway, Fly Postgres, or any Postgres 13+ server. |
 | Local development, tests, offline demo | Embedded PostgreSQL (PGlite) | When `DATABASE_URL` is unset, the same PostgreSQL engine compiled to WebAssembly is stored in `data/pgdata` (or `EXAMX_DB`). No server to install. |
 
 Because the database is a separate managed service reached over the network:
 
 - storage, backups, point-in-time recovery, replication and CPU/memory of the database **scale independently** of the website process — raising web traffic load never puts exam data at risk, and growing the database never requires resizing the web host;
-- the web process is stateless: you can move it between hosts, redeploy it, or run it on a PaaS with an ephemeral filesystem (Render, Railway, Fly, App Runner …) without touching exam data;
+- the web process is stateless: you can move it between hosts, redeploy it, or run it on Vercel or a PaaS with an ephemeral filesystem (Render, Railway, Fly, App Runner …) without touching exam data;
 - use the provider's managed backups/snapshots (and its TLS — connection strings with `sslmode=require` are honoured; `verify-full` validates the server certificate).
 
 Queries go through a small worker-thread bridge (`src/db-bridge.js` + `src/db-worker.js`) that keeps the app's synchronous data-access API and adds: `?` → `$n` placeholder translation, `RETURNING id` for inserts, `int8`/`numeric` → number parsing, and one automatic reconnect when a managed database closes an idle connection.
@@ -99,12 +102,13 @@ The import keeps every id, copies admins, faculty, students, exams, questions, s
 
 | What | Where |
 | --- | --- |
-| Server entry point | `server.js` |
+| Server entry point | `server.js` (local / Render / VPS) |
+| Vercel serverless entry | `api/index.js` (one function for API + static), `vercel.json` (routes + function config), `.vercelignore` |
 | Backend (API, auth, routes, database schema) | `src/` — `app.js`, `http.js`, `auth.js`, `crypto.js`, `db.js`, `db-bridge.js`, `db-worker.js`, `assistant.js`, `exams.js`, `util.js`, `users.js`, `static.js`, `routes/` |
 | Front-end (vanilla ES modules, no build step) | `public/` — `index.html`, `favicon.svg`, `css/styles.css`, `js/` (`main.js`, `api.js`, `core.js`, `ui.js`, `assistant.js`, `views/`) |
 | Admin reset / recovery tool | `scripts/reset-admin.js` (`npm run admin:reset`) |
 | SQLite → PostgreSQL import | `scripts/import-sqlite.js` (`npm run db:import`) |
-| Hosting examples | `render.yaml` (Render Blueprint: web service + PostgreSQL), `deploy/examx.service` (systemd), `deploy/Caddyfile` (reverse proxy + HTTPS) |
+| Hosting examples | `vercel.json` + `api/index.js` (Vercel), `render.yaml` (Render Blueprint: web service + PostgreSQL), `deploy/examx.service` (systemd), `deploy/Caddyfile` (reverse proxy + HTTPS) |
 | Tests | `tests/api.test.js`, `tests/browser.e2e.mjs`, generated screenshots in `tests/screenshots/` |
 | **Database — all live data** | **Managed PostgreSQL via `DATABASE_URL`** in any deployment. Without `DATABASE_URL`, a local embedded PostgreSQL database in `data/pgdata/` (override with `EXAMX_DB`). Both are excluded from git. |
 
@@ -129,19 +133,48 @@ Never commit a `DATABASE_URL` with credentials or a file containing real passwor
 
 ## Hosting
 
-ExamX is one long-running Node.js process plus a PostgreSQL database. With `DATABASE_URL` pointing at a managed PostgreSQL service, the web process keeps no data of its own — no persistent disk is required.
+ExamX is a Node.js web app plus a PostgreSQL database. Locally it runs as one long-running process (`server.js`); on Vercel the same code runs as a single serverless Node function (`api/index.js`). With `DATABASE_URL` pointing at a managed PostgreSQL service, the web side keeps no data of its own — no persistent disk is required.
 
-### Option A — PaaS + managed PostgreSQL (Render, Railway, Fly.io, Koyeb …)
+### Option A — Vercel (recommended; ships with `vercel.json` + `api/index.js`)
 
-- Create a **managed PostgreSQL instance** with the provider (or use Neon / Supabase — any standard Postgres) and copy its connection string.
-- Deploy this repository as a **Web Service** from GitHub. Build command: `npm install`; start command: `npm start`; runtime: Node 24.
-- Environment: `DATABASE_URL=<your postgres connection string>`, `HOST=0.0.0.0`, `EXAMX_COOKIE_SECURE=1`.
-- First use: open `https://your-domain/admin/login`, sign in with username `admin`, and type + confirm the password you want — that becomes the admin password permanently.
-- Run one web instance (session/rate-limit state is in memory). The database is sized and scaled separately from the web service.
+The repository is ready to deploy on [Vercel](https://vercel.com):
 
-#### Render, step by step
+- `api/index.js` is the single Vercel Function. It forwards every request to the same handler `server.js` serves locally, so routing, cookies, security headers, SPA fallback and static files behave identically.
+- `vercel.json` routes all paths to that function and restores the original request path (`transforms: request.path`), so `/api/...` routes and page URLs arrive unchanged. `public/**` is bundled into the function (`includeFiles`); local data and tests stay out (`excludeFiles` and `.vercelignore`).
+- The database must be **managed PostgreSQL** (Vercel has no persistent disk): Neon, Supabase, Prisma Postgres or any Postgres 13+ server. Set its connection string as `DATABASE_URL` — a pooled endpoint (e.g. Neon's `-pooler` host) works as-is.
 
-`render.yaml` in the repository root is a Render Blueprint that creates both the web service and a PostgreSQL database and wires them together.
+**Deploy from the dashboard (GitHub):**
+
+1. Create a PostgreSQL database and copy its connection string — for example [Neon](https://neon.tech) (free tier) or a Postgres integration from the Vercel Marketplace.
+2. In [vercel.com/new](https://vercel.com/new), import the **ExamX** GitHub repository. Framework Preset: **Other** (auto-detected); leave Build Command, Output Directory and Install Command at their defaults.
+3. Add **Environment Variables**:
+   - `DATABASE_URL` = your PostgreSQL connection string (required)
+   - `EXAMX_COOKIE_SECURE` = `1` (session cookie becomes `Secure` on Vercel's HTTPS)
+4. Click **Deploy**. Pushes to `main` then redeploy automatically.
+5. Open `https://<project>.vercel.app/admin/login`, sign in with username **`admin`** and type + confirm the password you want — that sets the admin password permanently (a fresh database has no preset password). Then create faculty accounts as usual.
+
+**Deploy from the CLI:**
+
+```bash
+npm install -g vercel
+vercel login
+vercel env add DATABASE_URL production         # paste the PostgreSQL connection string
+vercel env add EXAMX_COOKIE_SECURE production # value: 1
+vercel --prod
+```
+
+Vercel notes:
+
+- **`DATABASE_URL` is mandatory on Vercel**: without it the function has no persistent database and answers every request with a clear `503 SERVICE_UNAVAILABLE` message instead of silently falling back to a throwaway embedded database.
+- The schema and the fixed `admin` account are created automatically on first request; no migration step exists. Seed data is whatever the managed database holds.
+- Sessions live in PostgreSQL, so sign-in survives cold starts and redeploys. Login rate limiting is per function instance (best effort).
+- Cold starts: the first request after idle time boots Node, opens the database connection and runs the schema check, so it takes a moment longer; warm requests are fast.
+- Function config lives in `vercel.json` (`maxDuration: 60`, `includeFiles: public/**`, `excludeFiles: data/**`). The Node.js version follows `engines.node` (`>=22.5`) in `package.json`, which Vercel resolves to its latest supported major (Node 26.x at the time of writing); no custom runtime is required. `api/index.js` is ESM because `package.json` declares `"type": "module"`.
+- The default function region is `iad1` (Washington, D.C.); change it in the project settings, or pick a database in the same region, to reduce latency.
+
+### Option B — Render (Blueprint in `render.yaml`)
+
+`render.yaml` in the repository root is a Render Blueprint that creates both the web service (`npm start`, `server.js`) and a PostgreSQL database and wires them together.
 
 **Fast path — Blueprint (one click):**
 
@@ -174,7 +207,7 @@ Render notes:
 - Keep **one** web instance (in-memory sessions and login rate limits assume a single process).
 - No build step exists for the front-end: `npm install` only fetches `pg` and the embedded PGlite module; `public/` is served as-is.
 
-### Option B — VPS with systemd + Caddy
+### Option C — VPS with systemd + Caddy
 
 Any small Linux VPS (Ubuntu/Debian) with a domain name pointed at it works. Use a managed PostgreSQL instance for the database (recommended), or a locally installed PostgreSQL server; only for a single-machine trial leave `DATABASE_URL` unset and ExamX keeps its embedded database under `/var/lib/examx/pgdata`.
 
@@ -212,10 +245,11 @@ Open ports 80 and 443 in the firewall; the app port 3000 stays bound to localhos
 
 ### Hosting checklist
 
-- HTTPS in front (Caddy/Let's Encrypt or the platform's TLS) and `EXAMX_COOKIE_SECURE=1` set.
+- HTTPS in front (Vercel/Render platform TLS or Caddy/Let's Encrypt) and `EXAMX_COOKIE_SECURE=1` set.
 - `DATABASE_URL` points at a managed PostgreSQL service with backups enabled and TLS (`sslmode=require` or stronger).
-- Sign in once as `admin` right after the first start and set the administrator password (first sign-in only).
-- One running web instance.
+- Sign in once as `admin` right after the first deploy and set the administrator password (first sign-in only).
+- One running web instance on Render/VPS (in-memory rate-limit state); on Vercel, production is served by the single deployed function.
+- Never upload `data/` — `.vercelignore` already excludes it on Vercel, and it is git-ignored everywhere.
 
 ---
 
@@ -318,7 +352,11 @@ Emails are unique across faculty and students (case-insensitive); the admin is i
 ## Architecture
 
 ```
-server.js               entry point: reads env, creates the app, listens, graceful shutdown
+server.js               entry point (local / Render / VPS): reads env, creates the app, listens, graceful shutdown
+api/
+  index.js              Vercel serverless entry: one function handles API + static files via the same request handler
+vercel.json             Vercel routing (all paths → api/index.js, original path restored) + function config (public bundled, data excluded)
+.vercelignore           files the Vercel CLI does not upload (data/, tests/, scripts/, deploy/ …)
 scripts/
   reset-admin.js        npm run admin:reset — set/rotate the admin password for username `admin` (prints a new one once)
   import-sqlite.js      npm run db:import — copy an ExamX 1.0 SQLite database into PostgreSQL
@@ -360,7 +398,7 @@ public/                 vanilla-JS ES-module SPA, no build step
   js/views/…            landing/auth (login + first-sign-in confirm), admin, faculty dashboard, student pages,
                         exam form, exam detail, grading, exam room, results
 tests/
-  api.test.js           39 API/integration tests against an injectable clock
+  api.test.js           41 API/integration tests against an injectable clock
   browser.e2e.mjs       full Playwright walkthrough (first sign-ins, assistant, fresh deployment), screenshots → tests/screenshots/
 ```
 
@@ -395,10 +433,10 @@ tests/
 ## Tests
 
 ```bash
-npm test             # 39 API tests, ~70 s (each test boots an in-memory PostgreSQL/PGlite instance)
+npm test             # 41 API tests, ~75 s (each test boots an in-memory PostgreSQL/PGlite instance)
 npm run test:e2e     # 36-step browser walkthrough + screenshots (~2 min)
 ```
 
-- **API suite** (`tests/api.test.js`) boots the app on an in-memory PostgreSQL (PGlite) with an **injectable clock** and covers auth/role guards, the first-sign-in model (fixed username `admin` starts password-less; confirmation required; mismatch/weak passwords refused without saving; password saved once and required afterwards; a second attempt with a confirmation is rejected; reopening the database never resets it; each faculty/student account sets its own password once; deactivated accounts cannot claim), admin faculty management and deactivation, student CRUD, exam lifecycle, scoping, start/resume/one-attempt, autosave locking, violation counting and threshold auto-submit, manual submit, window-end and duration auto-submit sweeps, grading validation and locking, release blockers and release, student results visibility, exam notifications (student-only access, "exam started" once when the window opens, "ending soon" once at exactly 30 minutes before the end, per-section scoping, submitted/in-progress students handled separately, rows persisted in `student_notifications`), the ExamX Assistant (role access, role-aware answers, privacy refusals with real answer/mark data in the database, exam-content refusals, total silence during an active exam and recovery after submit), and that the engine really is PostgreSQL with all tables present.
+- **API suite** (`tests/api.test.js`) boots the app on an in-memory PostgreSQL (PGlite) with an **injectable clock** and covers auth/role guards, the first-sign-in model (fixed username `admin` starts password-less; confirmation required; mismatch/weak passwords refused without saving; password saved once and required afterwards; a second attempt with a confirmation is rejected; reopening the database never resets it; each faculty/student account sets its own password once; deactivated accounts cannot claim), admin faculty management and deactivation, student CRUD, exam lifecycle, scoping, start/resume/one-attempt, autosave locking, violation counting and threshold auto-submit, manual submit, window-end and duration auto-submit sweeps, grading validation and locking, release blockers and release, student results visibility, exam notifications (student-only access, "exam started" once when the window opens, "ending soon" once at exactly 30 minutes before the end, per-section scoping, submitted/in-progress students handled separately, rows persisted in `student_notifications`), the ExamX Assistant (role access, role-aware answers, privacy refusals with real answer/mark data in the database, exam-content refusals, total silence during an active exam and recovery after submit), the Vercel serverless entry (`api/index.js` serves the SPA shell, static files, SPA fallback, 401/403 guards and the full first-login → dashboard flow through one handler; a Vercel deployment without `DATABASE_URL` answers `503 SERVICE_UNAVAILABLE` with a clear message), and that the engine really is PostgreSQL with all tables present.
 - **Browser E2E** (`tests/browser.e2e.mjs`) drives the real UI in headless Edge through the whole story — admin first sign-in sets the password, admin creates faculty (no password) and faculty first sign-in sets theirs, faculty adds two students (no passwords) who each set their own on first login, students ask the assistant (help answered, other students' data refused, assistant hidden and API blocked mid-exam), one student loses violations (paste, blur, tab switch) and is auto-submitted after a reload-resume, the other submits manually, faculty grades and releases, students see results, admin wrong-password rejection after the password is set, footer credit on landing/login/workspaces/exam/not-found, role guards bounce, and a fresh deployment walks through the fixed-username first sign-in and shows the old setup page is gone; the landing check asserts the removed hero points and invitation note are absent and the leaf brand mark is present, and the student dashboard asserts the "Exam started" alert toast arrives; no unexpected console errors occur. Screenshots land in `tests/screenshots/`.
-- The `pg` driver path used for managed PostgreSQL was exercised against a PostgreSQL wire-protocol server (`pglite-server`) during development: schema creation, `RETURNING id`, transactions, numeric parsing and error propagation.
+- The `pg` driver path used for managed PostgreSQL was exercised against a PostgreSQL wire-protocol server (`pglite-server`) during development: schema creation, `RETURNING id`, transactions, numeric parsing and error propagation. The complete Vercel bundle was also rebuilt with Vercel's file tracer (`@vercel/nft`) into an isolated directory — containing only the traced files, `public/`, and the traced `pg` driver (no PGlite, no local `data/`) — and run against that server through the same handler checks as the serverless entry test.

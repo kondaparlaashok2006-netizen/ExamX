@@ -1,0 +1,20 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "/api/index",
+      "transforms": [
+        { "type": "request.path", "op": "set", "args": "/$1" }
+      ]
+    }
+  ],
+  "functions": {
+    "api/index.js": {
+      "includeFiles": "public/**",
+      "excludeFiles": "data/**",
+      "maxDuration": 60
+    }
+  }
+}

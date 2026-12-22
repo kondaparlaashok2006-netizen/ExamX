@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
@@ -1469,6 +1470,99 @@ describe('exam notifications', () => {
     const sitaRows = app.db.prepare('SELECT type FROM student_notifications WHERE student_id = ? AND exam_id = ?')
       .all(a2.record.id, detail.exam.id).map((x) => x.type);
     assert.deepEqual(sitaRows, ['exam_started']);
+  });
+});
+
+describe('Vercel serverless entry', () => {
+  async function withEnv(vars, fn) {
+    const saved = {};
+    for (const key of Object.keys(vars)) {
+      saved[key] = process.env[key];
+      if (vars[key] === undefined) delete process.env[key];
+      else process.env[key] = vars[key];
+    }
+    try { return await fn(); } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+
+  test('api/index.js serves the SPA, static files and the API through one handler', async () => {
+    await withEnv({ VERCEL: undefined, DATABASE_URL: undefined, EXAMX_DB: ':memory:' }, async () => {
+      const { default: handler } = await import('../api/index.js');
+      assert.equal(typeof handler, 'function');
+      const server = http.createServer(handler);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const url = `http://127.0.0.1:${server.address().port}`;
+      try {
+        // SPA shell with the app's security headers and static assets from public/.
+        let r = await fetch(`${url}/`);
+        assert.equal(r.status, 200);
+        assert.match(r.headers.get('content-type'), /text\/html/);
+        assert.match(r.headers.get('content-security-policy') || '', /default-src 'self'/);
+        assert.match(await r.text(), /boot-mark/);
+
+        r = await fetch(`${url}/css/styles.css`);
+        assert.equal(r.status, 200);
+        assert.match(r.headers.get('content-type'), /text\/css/);
+
+        r = await fetch(`${url}/js/notifications.js`);
+        assert.equal(r.status, 200);
+
+        // Client-side route with a query string falls back to the SPA shell.
+        r = await fetch(`${url}/faculty/login?next=%2Ffaculty%2Fexams%2F3`);
+        assert.equal(r.status, 200);
+        assert.match(await r.text(), /<!doctype html>/i);
+
+        // Unknown asset stays a 404 rather than the SPA shell.
+        r = await fetch(`${url}/missing.png`);
+        assert.equal(r.status, 404);
+
+        // API calls reach the same routes as the local server.
+        r = await fetch(`${url}/api/student/notifications`);
+        assert.equal(r.status, 401);
+        assert.equal((await r.json()).error, 'UNAUTHENTICATED');
+
+        const login = await fetch(`${url}/api/auth/admin/login`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: url },
+          body: JSON.stringify({ username: 'admin', password: 'VercelEntry!23', confirm_password: 'VercelEntry!23' }),
+        });
+        assert.equal(login.status, 200, await login.clone().text());
+        assert.equal((await login.json()).first_login, true);
+        const setCookie = login.headers.getSetCookie ? login.headers.getSetCookie().join(';') : login.headers.get('set-cookie');
+        const sid = /examx_sid=([^;]*)/.exec(setCookie || '');
+        assert.ok(sid && sid[1], 'session cookie issued');
+        const cookie = `examx_sid=${sid[1]}`;
+
+        r = await fetch(`${url}/api/admin/dashboard`, { headers: { cookie } });
+        assert.equal(r.status, 200);
+        const dash = await r.json();
+        assert.ok(dash.stats && Array.isArray(dash.faculty));
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+  });
+
+  test('answers 503 with a clear message when a Vercel deployment has no DATABASE_URL', async () => {
+    await withEnv({ VERCEL: '1', DATABASE_URL: undefined, EXAMX_DB: undefined }, async () => {
+      const { default: handler } = await import('../api/index.js?no-database');
+      const server = http.createServer(handler);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const url = `http://127.0.0.1:${server.address().port}`;
+      try {
+        const r = await fetch(`${url}/`);
+        assert.equal(r.status, 503);
+        const body = await r.json();
+        assert.equal(body.error, 'SERVICE_UNAVAILABLE');
+        assert.match(body.message, /DATABASE_URL/);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
   });
 });
 
