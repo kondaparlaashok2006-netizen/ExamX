@@ -544,7 +544,6 @@ ExamX/
 ├── render.yaml                  # Render Blueprint
 ├── package.json                 # Dependencies and npm scripts
 ├── .gitignore                   # Runtime and secret exclusions
-├── LICENSE                      # Proprietary license
 └── README.md                    # Project documentation
 ```
 
@@ -562,7 +561,7 @@ The repository includes `api/index.js`, `vercel.json` and `.vercelignore`.
 
 1. Create a managed PostgreSQL database, for example with Neon, Supabase or a Vercel Marketplace integration.
 2. Copy the database connection string.
-3. Open [Vercel New Project](https://vercel.com/new) and import the ExamX GitHub repository.
+3. Open [Vercel New Project](https://vercel.com/new) and import the ExamX project repository.
 4. Choose **Other** as the Framework Preset. Keep the default build, output and install settings.
 5. Add these environment variables:
 
@@ -792,28 +791,6 @@ Additional development checks documented for the project include:
 
 ---
 
-## 🐙 GitHub
-
-The project is initialized as a Git repository on `main`. `.gitignore` excludes the database (`data/`), runtime state (`.zwork/`), test screenshots and logs.
-
-### Push to GitHub
-
-1. Create an empty repository on GitHub. Do not initialize it with a README or `.gitignore`.
-2. Add the remote and push:
-
-```bash
-git remote add origin https://github.com/<your-username>/<repo-name>.git
-git push -u origin main
-```
-
-**Never commit:**
-- `DATABASE_URL` values containing credentials.
-- `.env` files or other secret configuration.
-- Files containing real passwords.
-- Local database contents, student data or exam content.
-
----
-
 ## 📁 Important file locations
 
 | Purpose | File / directory |
@@ -833,24 +810,6 @@ git push -u origin main
 | Database data | `data/` (local only; git-ignored) |
 
 There are no file uploads or other external services in the documented application. The `data/` directory and `.env`-style runtime state are excluded from Git.
-
----
-
-## 📜 License
-
-**Proprietary — All rights reserved.**
-
-ExamX is the property of **Ashok Kondaparla** and is protected by copyright law. No permission is granted to use, copy, reproduce, modify, adapt, publish, distribute, sublicense, sell, rent, lease, host, deploy or otherwise make the software available, in whole or in part, without prior written permission from the copyright holder.
-
-Viewing or downloading the repository grants no license beyond viewing it on its hosting service.
-
-See [`LICENSE`](LICENSE) for the full terms and permission-request information. `package.json` declares:
-
-```json
-{
-  "license": "SEE LICENSE IN LICENSE"
-}
-```
 
 ---
 
