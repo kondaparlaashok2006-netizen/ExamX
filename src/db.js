@@ -1,35 +1,62 @@
-import fs from 'node:fs';
+/**
+ * Database layer for ExamX — PostgreSQL everywhere.
+ *
+ *   - Production / any hosted deployment: a managed PostgreSQL service reached
+ *     through a standard connection string (DATABASE_URL), e.g. Neon, Supabase,
+ *     Amazon RDS, Google Cloud SQL, Azure Database for PostgreSQL, Render,
+ *     Railway or Fly Postgres. Storage and compute scale on the database side,
+ *     independently of the web process.
+ *   - Local development, tests and offline demos: PGlite — the same PostgreSQL
+ *     engine compiled to WebAssembly, stored in a local directory.
+ *
+ * Either way the app runs the same SQL and the same schema below. Queries go
+ * through `createDbBridge` (a worker thread), which exposes a small synchronous
+ * API: `db.exec(sql)` and `db.prepare(sql).get/all/run(...params)`.
+ */
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
-import { hashPassword, generateStrongPassword } from './crypto.js';
+import { fileURLToPath } from 'node:url';
+import { hashPassword } from './crypto.js';
+import { createDbBridge } from './db-bridge.js';
+import {
+  issueSetupCode, metaDel, metaSet, META_SETUP_CODE_HASH, META_SETUP_COMPLETE,
+} from './setup.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_DATA_DIR = path.join(__dirname, '..', 'data', 'pgdata');
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS admins (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  id            SERIAL PRIMARY KEY,
   name          TEXT NOT NULL,
-  email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  email         TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   created_at    TEXT NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_admins_email_lower ON admins (lower(email));
 
 CREATE TABLE IF NOT EXISTS faculty (
-  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  id                  SERIAL PRIMARY KEY,
   name                TEXT NOT NULL,
-  email               TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  email               TEXT NOT NULL,
   password_hash       TEXT NOT NULL,
   is_active           INTEGER NOT NULL DEFAULT 1,
   created_by_admin_id INTEGER REFERENCES admins(id),
   created_at          TEXT NOT NULL,
   updated_at          TEXT NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_faculty_email_lower ON faculty (lower(email));
 
 CREATE TABLE IF NOT EXISTS students (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  id            SERIAL PRIMARY KEY,
   faculty_id    INTEGER NOT NULL REFERENCES faculty(id),
   name          TEXT NOT NULL,
   roll_number   TEXT NOT NULL,
-  email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  email         TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   class_section TEXT NOT NULL,
   is_active     INTEGER NOT NULL DEFAULT 1,
@@ -37,9 +64,10 @@ CREATE TABLE IF NOT EXISTS students (
   updated_at    TEXT NOT NULL,
   UNIQUE (faculty_id, roll_number)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_students_email_lower ON students (lower(email));
 
 CREATE TABLE IF NOT EXISTS exams (
-  id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  id                    SERIAL PRIMARY KEY,
   faculty_id            INTEGER NOT NULL REFERENCES faculty(id),
   title                 TEXT NOT NULL,
   subject               TEXT NOT NULL,
@@ -57,15 +85,15 @@ CREATE TABLE IF NOT EXISTS exams (
 );
 
 CREATE TABLE IF NOT EXISTS exam_questions (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  id            SERIAL PRIMARY KEY,
   exam_id       INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
   position      INTEGER NOT NULL,
   question_text TEXT NOT NULL,
-  max_marks     REAL NOT NULL
+  max_marks     DOUBLE PRECISION NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS exam_submissions (
-  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  id                 SERIAL PRIMARY KEY,
   exam_id            INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
   student_id         INTEGER NOT NULL REFERENCES students(id),
   status             TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'submitted', 'auto_submitted')),
@@ -79,18 +107,18 @@ CREATE TABLE IF NOT EXISTS exam_submissions (
 );
 
 CREATE TABLE IF NOT EXISTS submission_answers (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  id              SERIAL PRIMARY KEY,
   submission_id   INTEGER NOT NULL REFERENCES exam_submissions(id) ON DELETE CASCADE,
   question_id     INTEGER NOT NULL REFERENCES exam_questions(id) ON DELETE CASCADE,
   answer_text     TEXT NOT NULL DEFAULT '',
-  marks_awarded   REAL,
+  marks_awarded   DOUBLE PRECISION,
   faculty_comment TEXT,
   updated_at      TEXT NOT NULL,
   UNIQUE (submission_id, question_id)
 );
 
 CREATE TABLE IF NOT EXISTS violation_log (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  id            SERIAL PRIMARY KEY,
   submission_id INTEGER NOT NULL REFERENCES exam_submissions(id) ON DELETE CASCADE,
   exam_id       INTEGER NOT NULL,
   student_id    INTEGER NOT NULL,
@@ -117,46 +145,94 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_type, user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 `;
 
+export function isPostgresUrl(value) {
+  return typeof value === 'string' && /^postgres(ql)?:\/\//i.test(value.trim());
+}
+
 function randomAdminEmail() {
   const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
   let s = '';
-  for (let i = 0; i < 8; i += 1) s += alphabet[crypto.randomInt(alphabet.length)];
+  for (let i = 0; i < 8; i += 1) s += alphabet[Math.floor(Math.random() * alphabet.length)];
   return `admin-${s}@examx.local`;
 }
 
 /**
- * Open (and initialise) the SQLite database. Creates the schema on first run
- * and creates the administrator account when none exists.
+ * Open (and initialise) the ExamX database.
  *
- * There are NO hard-coded credentials. On first run the administrator email and
- * password are either taken from EXAMX_ADMIN_EMAIL / EXAMX_ADMIN_PASSWORD (or the
- * adminEmail / adminPassword options) or generated randomly. When generated, the
- * plaintext is exposed once as `db.bootAdmin.generatedPassword` so the launcher
- * can print it to the console; only the scrypt hash is stored in the database.
+ * target:
+ *   - a `postgres://…` connection string → managed PostgreSQL via `pg`
+ *   - a directory path → embedded PGlite stored there
+ *   - `':memory:'` → embedded PGlite in memory (tests)
+ *   - omitted → DATABASE_URL when set, otherwise ./data/pgdata
+ *
+ * options:
+ *   url          explicit PostgreSQL connection string (wins over target)
+ *   adminEmail / adminPassword / adminName
+ *                programmatic seeding for tests and tooling. Without a password
+ *                no administrator is created: instead a one-time setup code is
+ *                generated and exposed once as `db.bootSetup.code` so the
+ *                launcher can print the /admin/setup link.
+ *
+ * There are NO hard-coded credentials anywhere in the codebase.
  */
-export function openDb(dbPath, { adminEmail, adminPassword, adminName } = {}) {
-  if (dbPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+export function openDb(target, { url, adminEmail, adminPassword, adminName } = {}) {
+  const seededPassword = adminPassword === undefined || adminPassword === null ? null : String(adminPassword);
+  if (seededPassword !== null && seededPassword.length < 8) {
+    throw new Error('The administrator password must be at least 8 characters.');
   }
-  const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA busy_timeout = 5000;');
-  db.exec(SCHEMA);
 
-  db.bootAdmin = null;
-  const hasAdmin = db.prepare('SELECT COUNT(*) AS c FROM admins').get().c > 0;
-  if (!hasAdmin) {
-    const email = (adminEmail || process.env.EXAMX_ADMIN_EMAIL || randomAdminEmail()).trim().toLowerCase();
-    const name = (adminName || process.env.EXAMX_ADMIN_NAME || 'ExamX Administrator').trim();
-    const provided = adminPassword || process.env.EXAMX_ADMIN_PASSWORD || null;
-    if (provided !== null && String(provided).length < 8) {
-      throw new Error('The administrator password must be at least 8 characters.');
+  let config;
+  if (url || isPostgresUrl(target)) {
+    config = { url: String(url || target).trim() };
+  } else if (typeof target === 'string' && target.length > 0) {
+    config = { dataDir: target === ':memory:' ? ':memory:' : path.resolve(target) };
+  } else if (process.env.DATABASE_URL) {
+    config = { url: process.env.DATABASE_URL.trim() };
+  } else {
+    config = { dataDir: DEFAULT_DATA_DIR };
+  }
+
+  const bridge = createDbBridge(config);
+  const db = {
+    info: bridge.info,
+    exec(sql) { bridge.exec(sql); },
+    prepare(sql) {
+      return {
+        get: (...params) => bridge.get(sql, params),
+        all: (...params) => bridge.all(sql, params),
+        run: (...params) => bridge.run(sql, params),
+      };
+    },
+    close() { bridge.close(); },
+    bootAdmin: null,
+    bootSetup: null,
+  };
+
+  try {
+    db.exec(SCHEMA);
+
+    const hasAdmin = db.prepare('SELECT COUNT(*) AS c FROM admins').get().c > 0;
+    if (hasAdmin) {
+      // Existing installation: setup is closed for good.
+      metaSet(db, META_SETUP_COMPLETE, '1');
+      metaDel(db, META_SETUP_CODE_HASH);
+    } else if (seededPassword !== null) {
+      // Programmatic seeding (tests, tooling): create the administrator directly.
+      const email = (adminEmail || randomAdminEmail()).trim().toLowerCase();
+      const name = (adminName || 'ExamX Administrator').trim();
+      db.prepare('INSERT INTO admins (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)')
+        .run(name, email, hashPassword(seededPassword), new Date().toISOString());
+      metaSet(db, META_SETUP_COMPLETE, '1');
+      metaDel(db, META_SETUP_CODE_HASH);
+      db.bootAdmin = { email };
+    } else {
+      // Brand-new deployment: no administrator exists yet. Issue a fresh one-time
+      // setup code (only its hash is stored) and hand the plaintext to the launcher.
+      db.bootSetup = { code: issueSetupCode(db) };
     }
-    const password = provided !== null ? String(provided) : generateStrongPassword();
-    db.prepare('INSERT INTO admins (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)')
-      .run(name, email, hashPassword(password), new Date().toISOString());
-    db.bootAdmin = { email, generatedPassword: provided !== null ? null : password };
+  } catch (err) {
+    try { db.close(); } catch { /* ignore */ }
+    throw err;
   }
   return db;
 }

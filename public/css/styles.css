@@ -449,15 +449,13 @@ img, svg { display: block; }
 .role-card:hover .role-link .ic { transform: translateX(3px); }
 .role-link .ic { transition: transform 0.18s ease; }
 
-.landing-foot { display: flex; justify-content: center; gap: 8px; padding: 46px 0 8px; font-size: 12.5px; color: var(--muted); }
-
 /* ==========================================================================
    Auth (login)
    ========================================================================== */
 
 .auth { display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(0, 1fr); min-height: 100vh; }
 .auth-aside {
-  position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 28px;
+  position: relative; display: flex; flex-direction: column; gap: 28px;
   padding: 34px 48px 40px; color: #f4eee0; overflow: hidden;
   background:
     radial-gradient(700px 460px at 88% 8%, color-mix(in srgb, var(--accent) 72%, #0e1322), transparent 66%),
@@ -468,13 +466,12 @@ img, svg { display: block; }
   border: 1px solid rgba(255, 255, 255, 0.09); box-shadow: 0 0 0 46px rgba(255, 255, 255, 0.025), 0 0 0 120px rgba(255, 255, 255, 0.02);
   pointer-events: none;
 }
-.auth-aside-body { position: relative; z-index: 1; max-width: 480px; }
+.auth-aside-body { position: relative; z-index: 1; max-width: 480px; margin: auto 0; }
 .auth-role-ic { width: 54px; height: 54px; border-radius: 16px; display: grid; place-items: center; background: rgba(255, 255, 255, 0.1); color: #f0d9a4; margin-bottom: 26px; border: 1px solid rgba(255, 255, 255, 0.12); }
 .auth-headline { font: 600 clamp(34px, 4.2vw, 50px)/1.08 var(--font-display); letter-spacing: -0.02em; color: #f7f2e6; margin-bottom: 26px; }
 .auth-points { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 13px; }
 .auth-points li { display: flex; align-items: flex-start; gap: 10px; font-size: 14.5px; line-height: 1.5; color: #cfd4e2; }
 .auth-points .ic { color: #e9c983; margin-top: 2px; }
-.auth-aside-foot { position: relative; z-index: 1; font-size: 12.5px; color: #8d94ab; letter-spacing: 0.03em; }
 
 .auth-main { display: flex; align-items: center; justify-content: center; padding: 40px 24px; }
 .auth-card { width: 100%; max-width: 400px; }

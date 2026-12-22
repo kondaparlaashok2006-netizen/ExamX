@@ -134,7 +134,7 @@ export async function facultyStudentsView(root, ctx) {
       ? emptyBlock({
         iconName: 'users',
         title: 'No students yet',
-        text: 'Add the students in your class. Each student signs in with their college email (roll number) and the password you give them.',
+        text: 'Add the students in your class. Each student signs in with their college email (or roll number) and the password you set for them.',
         action: `<button type="button" class="btn btn-primary" id="add-student-empty">${icon('plus', 16)} Add your first student</button>`,
       })
       : (students.length
@@ -149,7 +149,7 @@ export async function facultyStudentsView(root, ctx) {
       active: 'students',
       eyebrow: 'Faculty workspace',
       title: 'Students',
-      subtitle: `${data.students.length} student${data.students.length === 1 ? '' : 's'}${sections.length ? ` across ${sections.length} class${sections.length === 1 ? '' : 'es'}` : ''}. Students sign in with the email and password you issue — they cannot register themselves.`,
+      subtitle: `${data.students.length} student${data.students.length === 1 ? '' : 's'}${sections.length ? ` across ${sections.length} class${sections.length === 1 ? '' : 'es'}` : ''}. Students sign in with the email (or roll number) and password you set — they cannot register themselves.`,
       actions: `<button type="button" class="btn btn-primary" id="add-student">${icon('plus', 16)} Add student</button>`,
       content: `
         <section class="card">
@@ -242,7 +242,7 @@ export async function facultyStudentsView(root, ctx) {
           </div>
           <div class="field">
             <label class="label" for="as-password">Password <span class="label-opt">(optional)</span></label>
-            <input class="input" id="as-password" maxlength="128" placeholder="Leave blank to generate a default password" autocomplete="off">
+            <input class="input" id="as-password" maxlength="128" placeholder="Leave blank to generate a password" autocomplete="off">
             <span class="hint">At least 8 characters if you set one yourself.</span>
           </div>
         </form>`,
@@ -297,7 +297,7 @@ export async function facultyStudentsView(root, ctx) {
               email: res.student.email,
               password: res.password,
               note: res.password_generated
-                ? 'A default password was generated. Share it with the student — it is shown only once.'
+                ? 'A password was generated. Share it with the student — it is shown only once.'
                 : 'Share this password with the student — it is shown only once.',
             });
             await reload();
@@ -369,7 +369,7 @@ export async function facultyStudentsView(root, ctx) {
         <form id="reset-form" class="form-stack" novalidate>
           <div class="field">
             <label class="label" for="rs-password">New password <span class="label-opt">(optional)</span></label>
-            <input class="input" id="rs-password" maxlength="128" placeholder="Leave blank to generate a strong default" autocomplete="off">
+            <input class="input" id="rs-password" maxlength="128" placeholder="Leave blank to generate a strong password" autocomplete="off">
             <span class="hint">At least 8 characters if you set one yourself.</span>
           </div>
         </form>`,

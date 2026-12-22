@@ -58,7 +58,7 @@ beforeEach(async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'examx-test-'));
   dbFile = path.join(dir, 'test.db');
   app = createApp({
-    dbPath: dbFile,
+    dbPath: ':memory:',
     now: () => clock,
     adminEmail: ADMIN_EMAIL,
     adminPassword: ADMIN_PASSWORD,
@@ -178,39 +178,119 @@ describe('authentication and role isolation', () => {
     assert.equal(before.status, 401);
   });
 
-  test('first run generates a random admin login — there are no hard-coded credentials', async () => {
+  test('first run requires one-time admin setup — there are no hard-coded or default credentials', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'examx-boot-'));
-    const fresh = createApp({ dbPath: path.join(dir, 'boot.db'), quiet: true });
+    const dataDir = path.join(dir, 'pgdata');
+    const fresh = createApp({ dbPath: dataDir, quiet: true });
     try {
-      const boot = fresh.db.bootAdmin;
-      assert.ok(boot && boot.generatedPassword, 'a generated password should be reported on first run');
-      assert.match(boot.email, /^admin-[a-z2-9]{8}@examx\.local$/);
-      assert.ok(boot.generatedPassword.length >= 16);
-      assert.notEqual(boot.generatedPassword, 'Admin@12345');
+      // No administrator exists and no password is generated: the operator gets a one-time setup code.
+      assert.equal(fresh.db.bootAdmin, null);
+      const setup = fresh.db.bootSetup;
+      assert.ok(setup && setup.code, 'a one-time setup code should be reported on first run');
+      assert.match(setup.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+      assert.equal(fresh.db.prepare('SELECT COUNT(*) AS c FROM admins').get().c, 0);
 
-      const row = fresh.db.prepare('SELECT password_hash FROM admins WHERE email = ?').get(boot.email);
-      assert.match(row.password_hash, /^scrypt\$16384\$8\$1\$/);
-      assert.ok(!row.password_hash.includes(boot.generatedPassword), 'the plaintext password must never be stored');
+      // Only the SHA-256 hash of the setup code is stored, never the code itself.
+      const storedHash = fresh.db.prepare("SELECT value FROM meta WHERE key = 'admin_setup_code_hash'").get();
+      assert.match(storedHash.value, /^[0-9a-f]{64}$/);
+      assert.ok(!storedHash.value.includes(setup.code));
 
       const addr = await fresh.listen(0);
       const freshBase = `http://127.0.0.1:${addr.port}`;
-      const ok = await new Client(freshBase).post('/api/auth/admin/login', { email: boot.email, password: boot.generatedPassword });
+      const anon = new Client(freshBase);
+      assert.equal((await anon.get('/api/auth/admin/setup-status')).data.setup_required, true);
+
+      // Sign-in is refused until setup is complete, and the old built-in default does not exist.
+      const early = await new Client(freshBase).post('/api/auth/admin/login', { email: 'admin@examx.edu', password: 'Admin@12345' });
+      assert.equal(early.status, 409);
+      assert.equal(early.data.error, 'SETUP_REQUIRED');
+
+      // Wrong setup code, weak password and invalid email are all refused without creating an account.
+      const wrongCode = await new Client(freshBase).post('/api/auth/admin/setup', { code: 'AAAA-BBBB-CCCC-DDDD', name: 'Registrar', email: 'registrar@college.edu', password: 'Registrar-Pass-2026' });
+      assert.equal(wrongCode.status, 403);
+      assert.equal(wrongCode.data.error, 'INVALID_SETUP_CODE');
+      const weak = await new Client(freshBase).post('/api/auth/admin/setup', { code: setup.code, name: 'Registrar', email: 'registrar@college.edu', password: 'short' });
+      assert.equal(weak.status, 400);
+      const badEmail = await new Client(freshBase).post('/api/auth/admin/setup', { code: setup.code, name: 'Registrar', email: 'not-an-email', password: 'Registrar-Pass-2026' });
+      assert.equal(badEmail.status, 400);
+      assert.equal(fresh.db.prepare('SELECT COUNT(*) AS c FROM admins').get().c, 0);
+
+      // The code is case-insensitive; the chosen password is stored only as a salted scrypt hash.
+      const setupClient = new Client(freshBase);
+      const done = await setupClient.post('/api/auth/admin/setup', { code: setup.code.toLowerCase(), name: 'Registrar', email: 'Registrar@College.edu', password: 'Registrar-Pass-2026' });
+      assert.equal(done.status, 201, JSON.stringify(done.data));
+      assert.equal(done.data.user.role, 'admin');
+      assert.equal(done.data.user.email, 'registrar@college.edu');
+      assert.match(setupClient.lastSetCookie, /HttpOnly/i);
+      assert.equal((await setupClient.get('/api/admin/dashboard')).status, 200);
+
+      const row = fresh.db.prepare('SELECT password_hash FROM admins WHERE email = ?').get('registrar@college.edu');
+      assert.match(row.password_hash, /^scrypt\$16384\$8\$1\$/);
+      assert.ok(!row.password_hash.includes('Registrar-Pass-2026'), 'the plaintext password must never be stored');
+
+      // Setup is now closed for good: the code hash is gone and a second attempt is refused.
+      assert.equal((await new Client(freshBase).get('/api/auth/admin/setup-status')).data.setup_required, false);
+      assert.equal(fresh.db.prepare("SELECT COUNT(*) AS c FROM meta WHERE key = 'admin_setup_code_hash'").get().c, 0);
+      const hijack = await new Client(freshBase).post('/api/auth/admin/setup', { code: setup.code, name: 'Impostor', email: 'impostor@college.edu', password: 'Impostor-Pass-2026' });
+      assert.equal(hijack.status, 409);
+      assert.equal(hijack.data.error, 'SETUP_COMPLETE');
+      assert.equal(fresh.db.prepare('SELECT COUNT(*) AS c FROM admins').get().c, 1);
+
+      // The administrator created during setup signs in with the password chosen then.
+      const ok = await new Client(freshBase).post('/api/auth/admin/login', { email: 'registrar@college.edu', password: 'Registrar-Pass-2026' });
       assert.equal(ok.status, 200);
       assert.equal(ok.data.user.role, 'admin');
-
-      // The old built-in default account does not exist any more.
       const legacy = await new Client(freshBase).post('/api/auth/admin/login', { email: 'admin@examx.edu', password: 'Admin@12345' });
       assert.equal(legacy.status, 401);
 
-      // Re-opening the existing database does not create another admin or expose a password.
-      const again = createApp({ dbPath: path.join(dir, 'boot.db'), quiet: true });
-      assert.equal(again.db.bootAdmin, null);
-      assert.equal(again.db.prepare('SELECT COUNT(*) AS c FROM admins').get().c, 1);
-      await again.close();
+      // Re-opening the completed database never reopens setup or exposes a code.
+      const again = createApp({ dbPath: dataDir, quiet: true });
+      try {
+        assert.equal(again.db.bootSetup, null);
+        assert.equal(again.db.bootAdmin, null);
+        assert.equal(again.db.prepare('SELECT COUNT(*) AS c FROM admins').get().c, 1);
+        const addr2 = await again.listen(0);
+        assert.equal((await new Client(`http://127.0.0.1:${addr2.port}`).get('/api/auth/admin/setup-status')).data.setup_required, false);
+      } finally {
+        await again.close();
+      }
     } finally {
       await fresh.close();
-      fs.rmSync(path.dirname(path.join(dir, 'boot.db')), { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('an unfinished setup issues a fresh code on every start and the previous code stops working', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'examx-boot2-'));
+    const dataDir = path.join(dir, 'pgdata');
+    const first = createApp({ dbPath: dataDir, quiet: true });
+    const firstCode = first.db.bootSetup.code;
+    await first.close();
+    const second = createApp({ dbPath: dataDir, quiet: true });
+    try {
+      const secondCode = second.db.bootSetup.code;
+      assert.notEqual(firstCode, secondCode);
+      const addr = await second.listen(0);
+      const b = `http://127.0.0.1:${addr.port}`;
+      const stale = await new Client(b).post('/api/auth/admin/setup', { code: firstCode, name: 'Registrar', email: 'registrar@college.edu', password: 'Registrar-Pass-2026' });
+      assert.equal(stale.status, 403);
+      const ok = await new Client(b).post('/api/auth/admin/setup', { code: secondCode, name: 'Registrar', email: 'registrar@college.edu', password: 'Registrar-Pass-2026' });
+      assert.equal(ok.status, 201, JSON.stringify(ok.data));
+    } finally {
+      await second.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('setup cannot be re-run even if every administrator row is removed later', async () => {
+    // The seeded test app marks setup as complete, just like any existing installation.
+    app.db.prepare('DELETE FROM admins').run();
+    const anon = new Client(base);
+    assert.equal((await anon.get('/api/auth/admin/setup-status')).data.setup_required, false);
+    const attempt = await anon.post('/api/auth/admin/setup', { code: 'AAAA-BBBB-CCCC-DDDD', name: 'Impostor', email: 'impostor@college.edu', password: 'Impostor-Pass-2026' });
+    assert.equal(attempt.status, 409);
+    assert.equal(attempt.data.error, 'SETUP_COMPLETE');
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM admins').get().c, 0);
   });
 
   test('logout ends the session and clears the cookie', async () => {
@@ -1076,3 +1156,20 @@ describe('grading and releasing results', () => {
 function s2SessionQuestions(detail) {
   return detail.questions.map((q) => ({ id: q.id }));
 }
+
+describe('database engine', () => {
+  test('all exam data lives in PostgreSQL tables (embedded PGlite in tests, managed PostgreSQL via DATABASE_URL in production)', async () => {
+    assert.equal(app.db.info.kind, 'pglite');
+    const version = app.db.prepare('SELECT version() AS v').get().v;
+    assert.match(String(version), /PostgreSQL/i);
+
+    const tables = app.db.prepare(`
+      SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'public' ORDER BY table_name
+    `).all().map((r) => r.table_name);
+    for (const t of ['admins', 'faculty', 'students', 'exams', 'exam_questions', 'exam_submissions', 'submission_answers', 'violation_log', 'sessions', 'meta']) {
+      assert.ok(tables.includes(t), `expected table ${t} in the database`);
+    }
+    assert.ok(!tables.some((t) => /sqlite/i.test(t)));
+  });
+});

@@ -6,30 +6,28 @@ const LOGIN_META = {
   admin: {
     name: 'Administrator',
     eyebrow: 'Administration',
-    headline: 'Run the register.',
+    headline: 'Oversee faculty<br>and exams.',
     sub: 'Sign in with the administrator account for this installation.',
     emailPh: 'you@college.edu',
     icon: 'shield',
     points: [
-      'Create faculty accounts in seconds',
-      'Deactivate access — and their sessions — instantly',
+      'Create and manage faculty accounts',
+      'Suspend access and active sessions immediately',
       'Read-only oversight of every class and exam',
     ],
-    foot: 'ExamX · Administration workspace',
   },
   faculty: {
     name: 'Faculty',
     eyebrow: 'Faculty workspace',
     headline: 'Set the paper.<br>Keep it fair.',
-    sub: 'Use the credentials your administrator issued to you.',
+    sub: 'Sign in with the credentials your administrator issued to you.',
     emailPh: 'you@college.edu',
     icon: 'edit',
     points: [
-      'Build essay exams with timed windows and violation limits',
-      'See every violation and auto-submitted attempt',
+      'Create timed essay exams with violation limits',
+      'Review every violation and auto-submitted attempt',
       'Grade each answer, then release results all at once',
     ],
-    foot: 'ExamX · Faculty workspace',
   },
   student: {
     name: 'Student',
@@ -43,7 +41,6 @@ const LOGIN_META = {
       'Answers autosave — resume exactly where you left off',
       'Marks appear only after your faculty releases results',
     ],
-    foot: 'ExamX · Student workspace',
   },
 };
 
@@ -52,7 +49,6 @@ export const ROLE_NAMES = { admin: 'Administrator', faculty: 'Faculty', student:
 export function landingView(root) {
   setRole('');
   document.title = 'ExamX — Online Essay Examinations';
-  const year = new Date().getFullYear();
   root.innerHTML = `
   <div class="landing">
     <header class="landing-nav">
@@ -96,27 +92,23 @@ export function landingView(root) {
         <a class="role-card" data-role="admin" href="/admin/login" data-link>
           <div class="role-ic">${icon('shield', 24)}</div>
           <div class="role-name">Administrator</div>
-          <p class="role-desc">Create and deactivate faculty accounts, and keep a read-only eye on every class and exam.</p>
+          <p class="role-desc">Create and manage faculty accounts, with read-only oversight of every class and exam.</p>
           <span class="role-link">Admin sign in ${icon('arrow-right', 16)}</span>
         </a>
         <a class="role-card" data-role="faculty" href="/faculty/login" data-link>
           <div class="role-ic">${icon('edit', 24)}</div>
           <div class="role-name">Faculty</div>
-          <p class="role-desc">Enrol students, build timed essay exams, review violations, grade answers and release results.</p>
+          <p class="role-desc">Enrol students, create timed essay exams, review violations, grade answers and release results.</p>
           <span class="role-link">Faculty sign in ${icon('arrow-right', 16)}</span>
         </a>
         <a class="role-card" data-role="student" href="/student/login" data-link>
           <div class="role-ic">${icon('book', 24)}</div>
           <div class="role-name">Student</div>
-          <p class="role-desc">Sit the exams assigned to your class in a focused room with autosave and a server-synced timer.</p>
+          <p class="role-desc">Take the exams assigned to your class in a focused room with autosave and a server-synced timer.</p>
           <span class="role-link">Student sign in ${icon('arrow-right', 16)}</span>
         </a>
       </div>
     </section>
-
-    <footer class="landing-foot">
-      <span>© ${year} ExamX</span><span>·</span><span>Essay examination platform</span>
-    </footer>
   </div>`;
 }
 
@@ -136,7 +128,6 @@ export function loginView(root, ctx, role) {
           ${meta.points.map((p) => `<li>${icon('check', 16)}<span>${p}</span></li>`).join('')}
         </ul>
       </div>
-      <div class="auth-aside-foot">${meta.foot}</div>
     </aside>
     <main class="auth-main">
       <div class="auth-card">
@@ -169,6 +160,14 @@ export function loginView(root, ctx, role) {
   const pw = root.querySelector('#login-password');
   let busy = false;
 
+  // A brand-new deployment has no administrator yet: send the operator straight
+  // to the one-time setup page instead of a sign-in form that cannot work.
+  if (role === 'admin') {
+    api('GET', '/api/auth/admin/setup-status')
+      .then((status) => { if (status.setup_required) navigate('/admin/setup', { replace: true }); })
+      .catch(() => { /* keep the sign-in form if the status cannot be read */ });
+  }
+
   root.querySelector('#toggle-pw').addEventListener('click', (e) => {
     const showing = pw.type === 'text';
     pw.type = showing ? 'password' : 'text';
@@ -198,6 +197,10 @@ export function loginView(root, ctx, role) {
       const safeNext = next && next.startsWith('/') && !next.startsWith('//') && !next.includes(':') ? next : null;
       navigate(safeNext || `/${role}`, { replace: true });
     } catch (err) {
+      if (err.code === 'SETUP_REQUIRED') {
+        navigate('/admin/setup', { replace: true });
+        return;
+      }
       errBox.textContent = err.message || 'Sign in failed. Please try again.';
       errBox.hidden = false;
       busy = false;

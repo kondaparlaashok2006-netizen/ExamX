@@ -89,7 +89,7 @@ export function examDetail(db, examId) {
     FROM exam_submissions s
     JOIN students st ON st.id = s.student_id
     WHERE s.exam_id = ?
-    ORDER BY st.name COLLATE NOCASE, st.roll_number COLLATE NOCASE
+    ORDER BY LOWER(st.name), LOWER(st.roll_number)
   `).all(examId);
 
   const submissions = rows.map((s) => ({
@@ -190,7 +190,7 @@ export function registerFacultyRoutes(router, { db, now }) {
       SELECT s.id, s.name, s.roll_number, s.email, s.class_section, s.is_active, s.created_at,
              (SELECT COUNT(*) FROM exam_submissions sub WHERE sub.student_id = s.id) AS attempt_count
       FROM students s WHERE s.faculty_id = ?
-      ORDER BY s.class_section COLLATE NOCASE, s.roll_number COLLATE NOCASE
+      ORDER BY LOWER(s.class_section), LOWER(s.roll_number)
     `).all(fid);
 
     const examRows = db.prepare('SELECT * FROM exams WHERE faculty_id = ? ORDER BY created_at DESC, id DESC').all(fid);

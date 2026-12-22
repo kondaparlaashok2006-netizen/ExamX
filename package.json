@@ -11,7 +11,12 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "admin:reset": "node scripts/reset-admin.js",
+    "db:import": "node scripts/import-sqlite.js",
     "test": "node --test tests/api.test.js",
     "test:e2e": "node tests/browser.e2e.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "pg": "^8.23.1"
   }
 }

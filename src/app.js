@@ -86,9 +86,14 @@ async function handleApi(req, res, url, { router, db, now, quiet }) {
 /**
  * Build the ExamX application. `now` is injectable so tests can drive the clock
  * deterministically; production uses the real wall clock.
+ *
+ * Database: `databaseUrl` (or a `postgres://` dbPath) connects to a managed
+ * PostgreSQL service; otherwise `dbPath` is a local embedded-PostgreSQL (PGlite)
+ * data directory. See src/db.js.
  */
 export function createApp({
   dbPath,
+  databaseUrl,
   now = () => Date.now(),
   publicDir = PUBLIC_DIR,
   adminEmail,
@@ -96,7 +101,7 @@ export function createApp({
   adminName,
   quiet = false,
 } = {}) {
-  const db = openDb(dbPath, { adminEmail, adminPassword, adminName });
+  const db = openDb(dbPath, { url: databaseUrl, adminEmail, adminPassword, adminName });
   const router = new Router();
   const deps = { db, now };
   registerAuthRoutes(router, deps);

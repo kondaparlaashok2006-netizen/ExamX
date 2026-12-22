@@ -1,8 +1,8 @@
 import { verifyPassword } from '../crypto.js';
 import { clearSessionCookie, createSession, destroyRequestSession, setSessionCookie } from '../auth.js';
 import { json } from '../http.js';
-import { bodyOf, HttpError
-} from '../util.js';
+import { adminSetupRequired, completeAdminSetup, verifySetupCode } from '../setup.js';
+import { bodyOf, HttpError, reqEmail, reqPassword, reqString } from '../util.js';
 
 const ROLES = ['admin', 'faculty', 'student'];
 const TABLES = { admin: 'admins', faculty: 'faculty', student: 'students' };
@@ -11,15 +11,76 @@ const TABLES = { admin: 'admins', faculty: 'faculty', student: 'students' };
 const attempts = new Map();
 const WINDOW_MS = 10 * 60 * 1000;
 const MAX_FAILS = 8;
+// Setup codes get their own, slightly larger brake per IP address.
+const MAX_SETUP_FAILS = 10;
 
 function attemptKey(ctx, role, email) {
   return `${ctx.ip}|${role}|${email}`;
 }
 
+function recordFailure(key, nowMs) {
+  const cur = attempts.get(key) || { count: 0, resetAt: nowMs + WINDOW_MS };
+  cur.count += 1;
+  attempts.set(key, cur);
+  if (attempts.size > 5000) attempts.clear();
+}
+
+function checkBrake(key, nowMs, max) {
+  const record = attempts.get(key);
+  if (record && record.resetAt <= nowMs) { attempts.delete(key); return; }
+  if (record && record.count >= max) {
+    throw new HttpError(429, 'TOO_MANY_ATTEMPTS', 'Too many failed attempts. Please wait a few minutes and try again.');
+  }
+}
+
 export function registerAuthRoutes(router, { db, now }) {
+  /* ------------------------------------------------- one-time admin setup */
+
+  router.get('/api/auth/admin/setup-status', (ctx) => {
+    return json(ctx.res, 200, { setup_required: adminSetupRequired(db), server_now: ctx.now });
+  });
+
+  /**
+   * Complete the one-time first-run setup: the caller must present the setup
+   * code printed in the server console at startup and choose the administrator
+   * email and password. Once completed this endpoint answers 409 forever.
+   */
+  router.post('/api/auth/admin/setup', (ctx) => {
+    const nowMs = now();
+    if (!adminSetupRequired(db)) {
+      throw new HttpError(409, 'SETUP_COMPLETE', 'Administrator setup has already been completed for this installation. Sign in with your administrator account instead.');
+    }
+
+    const brakeKey = `setup|${ctx.ip}`;
+    checkBrake(brakeKey, nowMs, MAX_SETUP_FAILS);
+
+    const body = bodyOf(ctx);
+    const code = typeof body.code === 'string' ? body.code : '';
+    if (!verifySetupCode(db, code)) {
+      recordFailure(brakeKey, nowMs);
+      throw new HttpError(403, 'INVALID_SETUP_CODE', 'That setup code is not valid. Use the code printed in the server console when ExamX started.');
+    }
+
+    const name = reqString(body.name, 'name', 'Full name', { max: 80 });
+    const email = reqEmail(body.email);
+    const password = reqPassword(body.password);
+
+    const user = completeAdminSetup(db, { name, email, password, nowMs });
+    attempts.delete(brakeKey);
+
+    const token = createSession(db, 'admin', user.id, nowMs);
+    setSessionCookie(ctx.res, token);
+    return json(ctx.res, 201, { user, server_now: nowMs });
+  });
+
+  /* --------------------------------------------------------------- sign in */
+
   router.post('/api/auth/:role/login', (ctx) => {
     const role = String(ctx.params.role || '').toLowerCase();
     if (!ROLES.includes(role)) throw new HttpError(404, 'NOT_FOUND', 'Unknown sign-in area.');
+    if (role === 'admin' && adminSetupRequired(db)) {
+      throw new HttpError(409, 'SETUP_REQUIRED', 'First-time administrator setup has not been completed yet. Open the setup link printed in the server console.');
+    }
     const body = bodyOf(ctx);
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     const password = typeof body.password === 'string' ? body.password : '';
@@ -27,11 +88,7 @@ export function registerAuthRoutes(router, { db, now }) {
 
     const nowMs = now();
     const key = attemptKey(ctx, role, email);
-    const record = attempts.get(key);
-    if (record && record.resetAt > nowMs && record.count >= MAX_FAILS) {
-      throw new HttpError(429, 'TOO_MANY_ATTEMPTS', 'Too many failed sign-in attempts. Please wait a few minutes and try again.');
-    }
-    if (record && record.resetAt <= nowMs) attempts.delete(key);
+    checkBrake(key, nowMs, MAX_FAILS);
 
     const table = TABLES[role];
     let user = db.prepare(`SELECT * FROM ${table} WHERE email = ?`).get(email);
@@ -52,10 +109,7 @@ export function registerAuthRoutes(router, { db, now }) {
     }
 
     if (!ok) {
-      const cur = attempts.get(key) || { count: 0, resetAt: nowMs + WINDOW_MS };
-      cur.count += 1;
-      attempts.set(key, cur);
-      if (attempts.size > 5000) attempts.clear();
+      recordFailure(key, nowMs);
       throw new HttpError(401, 'INVALID_CREDENTIALS', 'Incorrect email or password.');
     }
     if ((role === 'faculty' || role === 'student') && !user.is_active) {

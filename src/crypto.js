@@ -62,3 +62,21 @@ export function generateStrongPassword(groups = 4, size = 4) {
   }
   return parts.join('-');
 }
+
+// Upper-case + digits only, so a hand-typed setup code is case-insensitive.
+const SETUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/**
+ * One-time administrator setup code, e.g. "K7QM-2XRT-9WP4-ZB8H".
+ * 16 symbols from a 32-symbol alphabet (80 bits). Printed once at first start,
+ * stored only as a SHA-256 hash, and discarded as soon as setup completes.
+ */
+export function generateSetupCode(groups = 4, size = 4) {
+  const parts = [];
+  for (let g = 0; g < groups; g += 1) {
+    let part = '';
+    for (let i = 0; i < size; i += 1) part += SETUP_ALPHABET[crypto.randomInt(SETUP_ALPHABET.length)];
+    parts.push(part);
+  }
+  return parts.join('-');
+}

@@ -15,7 +15,7 @@ function facultyTable(faculty) {
     return emptyBlock({
       iconName: 'users',
       title: 'No faculty accounts yet',
-      text: 'Create the first faculty account so they can start enrolling students and building exams.',
+      text: 'Create a faculty account so your faculty can start enrolling students and creating exams.',
     });
   }
   const rows = faculty.map((f) => `
@@ -130,12 +130,12 @@ export async function adminDashboardView(root, ctx) {
             <span class="hint">This is the email they will sign in with.</span>
           </div>
           <div class="field">
-            <label class="label" for="nf-password">Temporary password</label>
+            <label class="label" for="nf-password">Password</label>
             <div class="input-row">
               <input class="input" id="nf-password" name="password" type="text" maxlength="128" placeholder="At least 8 characters" autocomplete="off" required>
               <button type="button" class="btn btn-secondary" id="nf-generate">${icon('refresh', 15)} Generate</button>
             </div>
-            <span class="hint">Share it with the faculty member — they can keep it or you can issue a new one later.</span>
+            <span class="hint">Share it with the faculty member — the password is shown only once.</span>
           </div>
         </form>`,
       onMount(ctl) {
@@ -157,7 +157,7 @@ export async function adminDashboardView(root, ctx) {
           const name = ctl.el.querySelector('#nf-name').value.trim();
           const email = ctl.el.querySelector('#nf-email').value.trim();
           const password = pwInput.value;
-          if (!name || !email || !password) { ctl.error('Fill in the name, email and a temporary password.'); return; }
+          if (!name || !email || !password) { ctl.error('Enter the full name, email address and a password.'); return; }
           createBtn.disabled = true;
           createBtn.textContent = 'Creating…';
           ctl.error('');

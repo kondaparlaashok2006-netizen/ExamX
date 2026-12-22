@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { homePath, navigate, setUser, state } from './core.js';
 import { esc, icon, toast } from './ui.js';
 import { adminDashboardView, adminOversightView } from './views/admin.js';
+import { adminSetupView } from './views/adminSetup.js';
 import { examFormView } from './views/examForm.js';
 import { examRoomView } from './views/examRoom.js';
 import { facultyExamView } from './views/facultyExam.js';
@@ -13,6 +14,7 @@ import { studentDashboardView, studentResultView } from './views/student.js';
 const routes = [
   { re: /^\/$/, keys: [], view: landingView, public: true },
   { re: /^\/(admin|faculty|student)\/login$/, keys: ['role'], view: (root, ctx) => loginView(root, ctx, ctx.params.role), public: true },
+  { re: /^\/admin\/setup$/, keys: [], view: adminSetupView, public: true },
   { re: /^\/admin$/, keys: [], role: 'admin', view: adminDashboardView },
   { re: /^\/admin\/oversight$/, keys: [], role: 'admin', view: adminOversightView },
   { re: /^\/faculty$/, keys: [], role: 'faculty', view: facultyExamsView },

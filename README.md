@@ -1,34 +1,42 @@
 # ExamX
 
-ExamX is a self-contained online essay examination platform with three roles — **Admin**, **Faculty** and **Student** — built on Node.js with zero runtime dependencies. It ships a real SQLite database, scrypt-hashed passwords, server-side session cookies, a server-authoritative exam clock, integrity monitoring with auto-submit, per-question grading, and an all-at-once results release.
+ExamX is a self-contained online essay examination platform with three roles — **Admin**, **Faculty** and **Student** — built on Node.js and **PostgreSQL**. Passwords are hashed with scrypt, sessions are server-side and cookie-based, the exam clock is server-authoritative, integrity monitoring auto-submits at the violation threshold, and grading is released to a whole class at once.
 
-There is **no public sign-up**: the administrator account is created on first run with generated credentials, the Admin creates Faculty accounts, and Faculty enrol Students.
+There is **no public sign-up** and **no default password anywhere in the code**: on a fresh deployment the first administrator is created through a one-time setup step, the Admin creates Faculty accounts, and Faculty enrol Students.
 
 ---
 
 ## Quick start
 
-Requires **Node.js 22.5 or newer** (uses the built-in `node:sqlite` module). No `npm install` is needed — there are no runtime dependencies.
+Requires **Node.js 22.5 or newer**.
 
 ```bash
+npm install          # installs pg (managed PostgreSQL driver) and @electric-sql/pglite (embedded PostgreSQL)
 npm start            # → http://localhost:3000
 ```
 
-On first run the SQLite database is created at `data/examx.db` and a single administrator account is created. **There are no hard-coded credentials** — ExamX generates a random admin email and a strong random password and prints them in the terminal **once**:
+With no `DATABASE_URL` configured, ExamX stores its data in an embedded PostgreSQL database (PGlite) under `data/pgdata` so you can run it locally with no setup. **For any real deployment, point `DATABASE_URL` at a managed PostgreSQL server** (see [Database](#database-postgresql)).
+
+### First-time administrator setup (runs once per deployment)
+
+A brand-new database contains **no administrator at all** — no default email, no default password. Each time ExamX starts while setup is still pending it generates a fresh random setup code and prints it **once** in the server console:
 
 ```
-First-run administrator account created — save these now, the password is shown only once:
-  Email:    admin-k4m9x2ab@examx.local
-  Password: XeF2-qQE4-ofoa-gC4G
+First-time administrator setup is required.
+Open this one-time link in a browser and create the administrator password:
+  http://localhost:3000/admin/setup?code=K7QM-2XRT-9WP4-ZB8H
+  Setup code: K7QM-2XRT-9WP4-ZB8H
 ```
 
-Only a scrypt hash is stored in the database. To choose your own administrator login instead, set the environment variables below **before the first start**:
+Open the link (or go to `/admin/login` — it redirects to `/admin/setup`), enter the code, your name, email and a password you choose. That creates the administrator, signs you in, and **permanently closes setup**:
 
-```bash
-EXAMX_ADMIN_EMAIL=you@college.edu EXAMX_ADMIN_PASSWORD='your-strong-password' npm start
-```
+- only the SHA-256 hash of the setup code is stored; the code itself is never written to the database;
+- once completed, the code hash is deleted and `meta.admin_setup_complete = 1` is set — every later `POST /api/auth/admin/setup` answers `409 SETUP_COMPLETE`, even if every administrator row were later removed;
+- restarting the server before setup is finished invalidates the old code and prints a new one;
+- until setup is complete, administrator sign-in answers `409 SETUP_REQUIRED` and no other API is reachable as an admin;
+- wrong setup codes are rate limited (10 per 10 minutes per IP).
 
-Forgot the admin password, or want to change the admin email or name? Run `npm run admin:reset` — it generates a new strong password and prints it once. You can also pass values: `npm run admin:reset -- --email you@college.edu --password "your-new-password"`. All administrator sessions are signed out when credentials change.
+The setup code is printed to the server console, so only someone who operates the server can complete first-time setup. Lost it before finishing? Run `npm run admin:reset` — it prints a fresh one-time setup link. After setup, `npm run admin:reset` rotates the administrator credentials (it generates a strong password and prints it once, or takes `-- --email you@college.edu --password "…"`) and signs all administrator sessions out.
 
 ### Environment variables
 
@@ -36,23 +44,56 @@ Forgot the admin password, or want to change the admin email or name? Run `npm r
 | ----------------------- | ------------------------------------------ | ------- |
 | `PORT`                  | `3000`                                     | HTTP port |
 | `HOST`                  | `127.0.0.1`                                | Bind address (`0.0.0.0` on most PaaS hosts) |
-| `EXAMX_DB`              | `data/examx.db`                            | SQLite database file path |
-| `EXAMX_ADMIN_EMAIL`     | generated `admin-xxxxxxxx@examx.local`     | Admin sign-in email (first run only) |
-| `EXAMX_ADMIN_PASSWORD`  | generated and printed once (min 8 chars)   | Admin password (first run only) |
-| `EXAMX_ADMIN_NAME`      | `ExamX Administrator`                      | Admin display name (first run only) |
+| `DATABASE_URL`          | unset                                      | **Managed PostgreSQL connection string** (`postgres://user:pass@host/db?sslmode=require`). When set, all data lives in that database. |
+| `EXAMX_DB`              | `data/pgdata`                              | Local directory for the embedded PostgreSQL database (used only when `DATABASE_URL` is unset), or a `postgres://` URL |
+| `EXAMX_PUBLIC_URL`      | `http://localhost:<PORT>`                  | Public base URL used in the one-time setup link printed at first start |
 | `EXAMX_COOKIE_SECURE`   | unset                                      | Set to `1` when serving over HTTPS to add `Secure` to the session cookie |
 
 ### Scripts
 
-| Command             | What it does                                                              |
-| ------------------- | ------------------------------------------------------------------------- |
-| `npm start`         | Runs `node server.js`                                                     |
-| `npm run dev`       | `node --watch server.js` (restarts on change)                             |
-| `npm run admin:reset` | Generates a new admin password (or sets one with `-- --email … --password …`) and signs admin sessions out |
-| `npm test`          | API/integration test suite (`node --test tests/api.test.js`, 30 tests)   |
-| `npm run test:e2e`  | Full browser walkthrough with Playwright + Microsoft Edge (32 steps)    |
+| Command               | What it does                                                              |
+| --------------------- | ------------------------------------------------------------------------- |
+| `npm start`           | Runs `node server.js`                                                     |
+| `npm run dev`         | `node --watch server.js` (restarts on change)                             |
+| `npm run admin:reset` | First-time setup pending → prints a fresh setup link. Otherwise rotates the admin credentials (or sets them with `-- --email … --password …`) and signs admin sessions out |
+| `npm run db:import`   | One-time import of an old ExamX 1.0 SQLite database (`-- --from data/examx.db --to <dir|url>`) into PostgreSQL |
+| `npm test`            | API/integration test suite (`node --test tests/api.test.js`, 33 tests)   |
+| `npm run test:e2e`    | Full browser walkthrough with Playwright + Microsoft Edge (34 steps)    |
 
 The E2E test resolves `playwright` via Node module resolution and launches the installed Edge (`channel: 'msedge'`); it needs Playwright available to the project or globally but does not add it as a project dependency.
+
+---
+
+## Database (PostgreSQL)
+
+**All exam data — accounts, questions, answers, marks, comments, violation logs and sessions — lives in PostgreSQL tables.** ExamX never stores exam content in the browser or on a local device.
+
+ExamX runs the same code and the same schema on two PostgreSQL engines:
+
+| Situation | Engine | How |
+| --------- | ------ | --- |
+| **Deployment / production** | **Managed PostgreSQL** (any standard provider) | Set `DATABASE_URL` — the app connects with `pg` (node-postgres). Works with Neon, Supabase, Amazon RDS / Aurora, Google Cloud SQL, Azure Database for PostgreSQL, Render Postgres, Railway, Fly Postgres, or any Postgres 13+ server. |
+| Local development, tests, offline demo | Embedded PostgreSQL (PGlite) | When `DATABASE_URL` is unset, the same PostgreSQL engine compiled to WebAssembly is stored in `data/pgdata` (or `EXAMX_DB`). No server to install. |
+
+Because the database is a separate managed service reached over the network:
+
+- storage, backups, point-in-time recovery, replication and CPU/memory of the database **scale independently** of the website process — raising web traffic load never puts exam data at risk, and growing the database never requires resizing the web host;
+- the web process is stateless: you can move it between hosts, redeploy it, or run it on a PaaS with an ephemeral filesystem (Render, Railway, Fly, App Runner …) without touching exam data;
+- use the provider's managed backups/snapshots (and its TLS — connection strings with `sslmode=require` are honoured; `verify-full` validates the server certificate).
+
+Queries go through a small worker-thread bridge (`src/db-bridge.js` + `src/db-worker.js`) that keeps the app's synchronous data-access API and adds: `?` → `$n` placeholder translation, `RETURNING id` for inserts, `int8`/`numeric` → number parsing, and one automatic reconnect when a managed database closes an idle connection.
+
+### Importing data from ExamX 1.0 (SQLite)
+
+Earlier versions kept data in `data/examx.db`. To move it into PostgreSQL (local directory or `DATABASE_URL`):
+
+```bash
+npm run db:import -- --from data/examx.db --to data/pgdata
+# or, into a managed database:
+DATABASE_URL='postgres://…' npm run db:import -- --from data/examx.db
+```
+
+The import keeps every id, copies admins, faculty, students, exams, questions, submissions, answers and the violation log, marks setup as complete and advances the id sequences. It refuses to run against a database that already contains accounts or exams. Active sign-in sessions are not copied — users sign in again.
 
 ---
 
@@ -61,22 +102,21 @@ The E2E test resolves `playwright` via Node module resolution and launches the i
 | What | Where |
 | --- | --- |
 | Server entry point | `server.js` |
-| Backend (API, auth, routes, database schema) | `src/` — `app.js`, `http.js`, `auth.js`, `crypto.js`, `db.js`, `exams.js`, `util.js`, `users.js`, `static.js`, `routes/` |
+| Backend (API, auth, routes, database schema) | `src/` — `app.js`, `http.js`, `auth.js`, `crypto.js`, `db.js`, `db-bridge.js`, `db-worker.js`, `setup.js`, `exams.js`, `util.js`, `users.js`, `static.js`, `routes/` |
 | Front-end (vanilla ES modules, no build step) | `public/` — `index.html`, `favicon.svg`, `css/styles.css`, `js/` (`main.js`, `api.js`, `core.js`, `ui.js`, `views/`) |
-| Admin password-reset tool | `scripts/reset-admin.js` (`npm run admin:reset`) |
+| Admin reset / recovery tool | `scripts/reset-admin.js` (`npm run admin:reset`) |
+| SQLite → PostgreSQL import | `scripts/import-sqlite.js` (`npm run db:import`) |
 | Hosting examples | `deploy/examx.service` (systemd), `deploy/Caddyfile` (reverse proxy + HTTPS) |
 | Tests | `tests/api.test.js`, `tests/browser.e2e.mjs`, generated screenshots in `tests/screenshots/` |
-| **Database — all live data** | **`data/examx.db`** (SQLite). While the server runs there are also `data/examx.db-wal` and `data/examx.db-shm` next to it. Override with `EXAMX_DB`. |
+| **Database — all live data** | **Managed PostgreSQL via `DATABASE_URL`** in any deployment. Without `DATABASE_URL`, a local embedded PostgreSQL database in `data/pgdata/` (override with `EXAMX_DB`). Both are excluded from git. |
 
-There are no uploads or external services: accounts, exams, questions, submissions, answers, marks, comments and the violation log all live inside that single SQLite file. The `data/` folder is created automatically on first start and is excluded from git.
-
-**Backup**: stop the server and copy `data/examx.db` (plus the `-wal` / `-shm` files if present), or with the SQLite CLI run `sqlite3 data/examx.db ".backup backup.db"`. Restore by putting the file back in `data/`.
+There are no uploads or other external services. The `data/` folder is excluded from git, as is `.env`-style runtime state.
 
 ---
 
 ## Putting it on GitHub
 
-The project is initialised as a git repository with a first commit on `main`. `.gitignore` excludes the database (`data/`), runtime state (`.zwork/`), test screenshots and logs, so **no password hashes, student data or exam content are committed** — only code.
+The project is initialised as a git repository on `main`. `.gitignore` excludes the database (`data/`), runtime state (`.zwork/`), test screenshots and logs, so **no password hashes, student data or exam content are committed** — only code.
 
 To publish it, create an empty repository on GitHub (no README, no .gitignore) and push:
 
@@ -85,17 +125,25 @@ git remote add origin https://github.com/<your-username>/<repo-name>.git
 git push -u origin main
 ```
 
-Never commit `data/examx.db*` or a file containing real credentials. Nothing in the source code contains an admin password any more.
+Never commit a `DATABASE_URL` with credentials or a file containing real passwords. Nothing in the source code contains an administrator password.
 
 ---
 
 ## Hosting
 
-ExamX is one long-running Node.js process with a file-based SQLite database. It needs a host that keeps Node running and provides a **persistent disk**. Serverless platforms (Vercel, Netlify Functions, Cloudflare Pages/Workers) are not suitable: the filesystem is ephemeral, so the database would vanish on every deploy.
+ExamX is one long-running Node.js process plus a PostgreSQL database. With `DATABASE_URL` pointing at a managed PostgreSQL service, the web process keeps no data of its own — no persistent disk is required.
 
-### Option A — VPS with systemd + Caddy (recommended for real exams)
+### Option A — PaaS + managed PostgreSQL (Render, Railway, Fly.io, Koyeb …)
 
-Any small Linux VPS (Ubuntu/Debian) with a domain name pointed at it works.
+- Create a **managed PostgreSQL instance** with the provider (or use Neon / Supabase — any standard Postgres) and copy its connection string.
+- Deploy this repository as a **Web Service** from GitHub. Build command: `npm install`; start command: `npm start`; runtime: Node 24.
+- Environment: `DATABASE_URL=<your postgres connection string>`, `HOST=0.0.0.0`, `EXAMX_COOKIE_SECURE=1`, and `EXAMX_PUBLIC_URL=https://your-domain` so the setup link printed at first start is correct.
+- First boot: open the deploy log, copy the `/admin/setup?code=…` link and complete the administrator setup in the browser.
+- Run one web instance (session/rate-limit state is in memory). The database is sized and scaled separately from the web service.
+
+### Option B — VPS with systemd + Caddy
+
+Any small Linux VPS (Ubuntu/Debian) with a domain name pointed at it works. Use a managed PostgreSQL instance for the database (recommended), or a locally installed PostgreSQL server; only for a single-machine trial leave `DATABASE_URL` unset and ExamX keeps its embedded database under `/var/lib/examx/pgdata`.
 
 ```bash
 # 1. Node.js 22.5+ (24 LTS recommended)
@@ -107,16 +155,18 @@ sudo useradd --system --home-dir /opt/examx --shell /usr/sbin/nologin examx
 sudo mkdir -p /opt/examx /var/lib/examx
 sudo chown -R examx:examx /opt/examx /var/lib/examx
 
-# 3. Put the project in /opt/examx (git clone or copy), then install the unit
+# 3. Put the project in /opt/examx, install dependencies, install the unit
+cd /opt/examx && sudo -u examx npm install --omit=dev
 sudo cp /opt/examx/deploy/examx.service /etc/systemd/system/examx.service
+#    put DATABASE_URL in /etc/examx.env (root-owned, mode 600) and reference it from the unit
 sudo systemctl daemon-reload
 sudo systemctl enable --now examx
 
-# 4. First run: read the generated admin login from the log (shown once)
-journalctl -u examx -n 50
+# 4. First start: read the one-time setup link from the log
+journalctl -u examx -n 60
 ```
 
-[`deploy/examx.service`](deploy/examx.service) runs the server as the `examx` user with `HOST=127.0.0.1`, `PORT=3000`, `EXAMX_DB=/var/lib/examx/examx.db` and `EXAMX_COOKIE_SECURE=1`. To choose the admin credentials up front, uncomment the `EXAMX_ADMIN_EMAIL` / `EXAMX_ADMIN_PASSWORD` lines in the unit (first start only).
+[`deploy/examx.service`](deploy/examx.service) runs the server as the `examx` user with `HOST=127.0.0.1`, `PORT=3000`, `EXAMX_COOKIE_SECURE=1`, and shows where to put `DATABASE_URL` / `EXAMX_DB` / `EXAMX_PUBLIC_URL`.
 
 Then put HTTPS in front with [Caddy](https://caddyserver.com) (it requests and renews the certificate automatically):
 
@@ -127,29 +177,20 @@ sudo systemctl reload caddy
 
 Open ports 80 and 443 in the firewall; the app port 3000 stays bound to localhost.
 
-### Option B — PaaS with a persistent disk (Render, Railway, Fly.io, Koyeb)
-
-- Deploy as a **Web Service** from your GitHub repository.
-- Build command: none needed (there are no dependencies); start command: `npm start`.
-- Runtime: Node 24.
-- Environment: `HOST=0.0.0.0` (platforms route traffic to `0.0.0.0`), `EXAMX_DB=/data/examx.db`, and `EXAMX_COOKIE_SECURE=1` once HTTPS is on.
-- **Attach a persistent disk/volume** mounted at `/data` (name it so that `/data/examx.db` survives redeploys).
-- First boot: either set `EXAMX_ADMIN_EMAIL` + `EXAMX_ADMIN_PASSWORD` in the environment (first run only), or read the generated admin login from the deploy log once.
-- Run **exactly one instance**. SQLite is a single local file, so do not use multiple replicas.
-
 ### Hosting checklist
 
 - HTTPS in front (Caddy/Let's Encrypt or the platform's TLS) and `EXAMX_COOKIE_SECURE=1` set.
-- Database on a persistent disk with regular backups.
-- Admin credentials chosen by you or generated — there is no default password in the code.
-- One running instance only.
+- `DATABASE_URL` points at a managed PostgreSQL service with backups enabled and TLS (`sslmode=require` or stronger).
+- `EXAMX_PUBLIC_URL` set to your HTTPS origin so the first-start setup link is correct.
+- Complete the one-time administrator setup right after the first start — the setup code is in the server log and can be used once.
+- One running web instance.
 
 ---
 
 ## What each role can do
 
 ### Admin
-- Sign in with the administrator account created on first run.
+- Sign in with the administrator account created during the one-time setup.
 - **Create** Faculty accounts (name, email, password or generated one), view them with live counts (students enrolled, exams created), and **deactivate / reactivate** them. Deactivation immediately revokes that faculty member's sessions.
 - **Read-only oversight** of every class and exam across the institution — exam state, window, question count, submission counts, violation totals and whether results were released. Admins cannot create, edit, close or grade exams.
 - View every student account created under each faculty member.
@@ -188,10 +229,11 @@ Open ports 80 and 443 in the firewall; the app port 3000 stays bound to localhos
 
 ## Data model
 
-SQLite (`node:sqlite`, WAL mode, foreign keys on). Tables:
+PostgreSQL (managed `DATABASE_URL` or embedded PGlite — identical schema). Datetimes are stored as ISO-8601 UTC strings, emails are unique case-insensitively via `lower(email)` unique indexes, and all ids are `SERIAL`. Tables:
 
 | Table                 | Purpose / key columns |
 | --------------------- | --------------------- |
+| `meta`                | `key`, `value` — `admin_setup_complete`, `admin_setup_code_hash` (one-time setup state) |
 | `admins`              | `name`, `email`, `password_hash` |
 | `faculty`             | `name`, `email`, `password_hash`, `is_active`, `created_by_admin_id` |
 | `students`            | `faculty_id`, `name`, `roll_number`, `email`, `password_hash`, `class_section`, `is_active` — unique `(faculty_id, roll_number)` |
@@ -211,7 +253,8 @@ Emails are unique across admins, faculty and students (case-insensitive). Deleti
 ```
 server.js               entry point: reads env, creates the app, listens, graceful shutdown
 scripts/
-  reset-admin.js        npm run admin:reset — rotate / create the admin login (prints generated password once)
+  reset-admin.js        npm run admin:reset — issue a setup link, or rotate the admin login (prints a new password once)
+  import-sqlite.js      npm run db:import — copy an ExamX 1.0 SQLite database into PostgreSQL
 deploy/
   examx.service         systemd unit example (VPS)
   Caddyfile             Caddy reverse-proxy example with automatic HTTPS
@@ -221,13 +264,17 @@ src/
   http.js               tiny router (:params), body parsing (1 MB cap), cookie parsing, json()
   auth.js               cookie examx_sid (HttpOnly, SameSite=Lax, 24 h, optional Secure), hashed session tokens,
                         createSession / authenticate / requireRole / revokeUserSessions
-  crypto.js             scrypt password hashing + verification, random tokens, password generators
-  db.js                 schema + first-run admin bootstrap (generated or env credentials — no defaults)
+  crypto.js             scrypt password hashing + verification, random tokens, password + setup-code generators
+  db.js                 PostgreSQL schema; opens managed PostgreSQL (DATABASE_URL) or embedded PGlite;
+                        boot logic: existing install → setup closed, programmatic seed option, otherwise a fresh setup code
+  db-bridge.js          main-thread synchronous API (exec / prepare().get/all/run) over a worker + Atomics.wait
+  db-worker.js          worker thread: pg (node-postgres) or PGlite driver, ? → $n, RETURNING id, reconnects
+  setup.js              one-time administrator setup: code issue/verify (hashed), completeAdminSetup (transactional)
   util.js               HttpError, validation helpers, transactions, ISO dates
   exams.js              sweepExpired(): auto-submits overdue attempts, closes expired live exams,
                         prunes sessions; serializers (publicSubmission, publicExam, studentExamState)
   users.js              cross-table email uniqueness
-  routes/auth.js        role-specific login (rate limited), logout, me
+  routes/auth.js        admin setup-status + one-time setup endpoint, role-specific login (rate limited), logout, me
   routes/admin.js       dashboard stats, faculty create/list, activate/deactivate
   routes/faculty.js     students CRUD, exams CRUD + publish/close/delete, submit listing,
                         grading, release (with blockers), scoping to the owning faculty member
@@ -239,22 +286,23 @@ public/                 vanilla-JS ES-module SPA, no build step
   js/main.js            history router + auth guards per route
   js/api.js             fetch wrapper (same-origin cookies, X-Server-Time offset, 401 handling)
   js/core.js, js/ui.js  state, navigation, icons, formatters, modals, toasts, shell
-  js/views/…            landing/auth, admin, faculty dashboard, student pages, exam form,
+  js/views/…            landing/auth, admin setup, admin, faculty dashboard, student pages, exam form,
                         exam detail, grading, exam room, results
 tests/
-  api.test.js           30 API/integration tests against an injectable clock
-  browser.e2e.mjs       full Playwright walkthrough, screenshots → tests/screenshots/
+  api.test.js           33 API/integration tests against an injectable clock
+  browser.e2e.mjs       full Playwright walkthrough (incl. the one-time setup), screenshots → tests/screenshots/
 ```
 
 ### Security model
 
-- **No built-in credentials**: the code contains no admin password. On first run the admin email and password are generated randomly (or taken from `EXAMX_ADMIN_EMAIL` / `EXAMX_ADMIN_PASSWORD`), printed once to the console, and only stored as a scrypt hash. `npm run admin:reset` rotates them and signs admin sessions out.
+- **No built-in or default credentials**: the code contains no administrator password and no default admin account. A fresh database has no administrator at all; the first administrator is created through the one-time setup page using a random setup code printed only in the server console. Only the code's SHA-256 hash is stored, the code is deleted on completion, and setup can never be run again (`409 SETUP_COMPLETE`) — so nobody can later replay “first setup” to take over the real administrator account. Setup codes are rate limited per IP. `npm run admin:reset` is the operator-side recovery path and signs all admin sessions out.
 - **Passwords** are hashed with scrypt (N=16384, r=8, p=1) with a per-password salt; verification is constant-time.
 - **Sessions** are random 256-bit tokens stored only as SHA-256 hashes in the database, carried in an `HttpOnly`, `SameSite=Lax` cookie with a 24-hour expiry (`Secure` added when `EXAMX_COOKIE_SECURE=1`). Logout deletes the row; deactivation or password reset revokes a user's sessions immediately.
 - **Role and route protection** is enforced on the server: every API route sits behind `requireRole('admin' | 'faculty' | 'student')`, and faculty endpoints verify ownership of the exam/student being touched. Client-side guards are only a UX mirror.
 - **Login is role-specific** (`POST /api/auth/:role/login`) — a faculty account cannot sign in on the student screen. Failed logins are rate limited in memory (8 failures per 10 minutes per role+email+IP). Students may sign in with their college email **or** their roll number (case-insensitive; if two students share a roll number, the password decides which account is used).
 - **CSRF / origin**: mutating API requests with a foreign `Origin` header are rejected with `403 BAD_ORIGIN`; cookies are `SameSite=Lax`.
 - **Headers**: strict CSP (no inline scripts; Google Fonts allowed for typography), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
+- **Database connections** should use TLS (`sslmode=require` or `verify-full` in `DATABASE_URL`); credentials stay in the environment / a root-owned env file and are never printed (startup logs show only the database host).
 - **Server-side authority**: exam windows, deadlines, duration, violation thresholds, one-attempt rule, release gating and auto-submission are all decided on the server. `sweepExpired` runs on every API request, so an attempt whose deadline or window passed is auto-submitted even if the client never reports it. The client clock only drives the on-screen countdown via the `X-Server-Time` offset. A client-reported timeout submit is accepted as `time_limit` only within 2 seconds of the server-computed deadline.
 
 ---
@@ -274,9 +322,10 @@ tests/
 ## Tests
 
 ```bash
-npm test             # 30 API tests, ~12 s
-npm run test:e2e     # 32-step browser walkthrough + screenshots (~60 s)
+npm test             # 33 API tests, ~75 s (each test boots an in-memory PostgreSQL/PGlite instance)
+npm run test:e2e     # 34-step browser walkthrough + screenshots (~2 min)
 ```
 
-- **API suite** (`tests/api.test.js`) boots the app on a temp SQLite file with an **injectable clock** and covers auth/role guards, first-run generated admin credentials (and the absence of built-in defaults), admin faculty management and deactivation, student CRUD, exam lifecycle, scoping, start/resume/one-attempt, autosave locking, violation counting and threshold auto-submit, manual submit, window-end and duration auto-submit sweeps, grading validation and locking, release blockers and release, and student results visibility.
-- **Browser E2E** (`tests/browser.e2e.mjs`) drives the real UI in headless Edge through the whole story — admin creates faculty, faculty adds two students and publishes two exams, one student loses violations (paste, blur, tab switch) and is auto-submitted after a reload-resume, the other submits manually, faculty grades and releases, students see results, role guards bounce, and no unexpected console errors occur. Screenshots land in `tests/screenshots/`.
+- **API suite** (`tests/api.test.js`) boots the app on an in-memory PostgreSQL (PGlite) with an **injectable clock** and covers auth/role guards, the one-time admin setup flow (setup code hashed, wrong code refused, weak password refused, setup closes forever, restart invalidates the old code, setup cannot be re-run even with no admins left), admin faculty management and deactivation, student CRUD, exam lifecycle, scoping, start/resume/one-attempt, autosave locking, violation counting and threshold auto-submit, manual submit, window-end and duration auto-submit sweeps, grading validation and locking, release blockers and release, student results visibility, and that the engine really is PostgreSQL with all tables present.
+- **Browser E2E** (`tests/browser.e2e.mjs`) drives the real UI in headless Edge through the whole story — admin creates faculty, faculty adds two students and publishes two exams, one student loses violations (paste, blur, tab switch) and is auto-submitted after a reload-resume, the other submits manually, faculty grades and releases, students see results, role guards bounce, a fresh deployment walks through the one-time administrator setup in the browser (wrong code refused, setup closed afterwards, new admin signs in), and no unexpected console errors occur. Screenshots land in `tests/screenshots/`.
+- The `pg` driver path used for managed PostgreSQL was exercised against a PostgreSQL wire-protocol server (`pglite-server`) during development: schema creation, `RETURNING id`, transactions, numeric parsing and error propagation.

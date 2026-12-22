@@ -9,9 +9,9 @@ export class HttpError extends Error {
 
 export const iso = (ms) => new Date(ms).toISOString();
 
-/** Run fn inside an immediate SQLite transaction. */
+/** Run fn inside a database transaction (all-or-nothing). */
 export function tx(db, fn) {
-  db.exec('BEGIN IMMEDIATE');
+  db.exec('BEGIN');
   try {
     const out = fn();
     db.exec('COMMIT');

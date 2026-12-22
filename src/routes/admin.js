@@ -10,11 +10,11 @@ export function registerAdminRoutes(router, { db, now }) {
     const studentCountStmt = db.prepare('SELECT COUNT(*) AS c FROM students WHERE faculty_id = ?');
     const examCountStmt = db.prepare('SELECT COUNT(*) AS c FROM exams WHERE faculty_id = ?');
     const classesStmt = db.prepare(`
-      SELECT DISTINCT class_section FROM (
+      SELECT class_section FROM (
         SELECT class_section FROM students WHERE faculty_id = ?
         UNION
         SELECT class_section FROM exams WHERE faculty_id = ?
-      ) ORDER BY class_section COLLATE NOCASE
+      ) AS classes ORDER BY LOWER(class_section)
     `);
     const examsStmt = db.prepare(`
       SELECT e.id, e.title, e.subject, e.class_section, e.status, e.start_at, e.end_at, e.duration_minutes,

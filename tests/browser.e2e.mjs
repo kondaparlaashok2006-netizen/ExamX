@@ -43,7 +43,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'examx-e2e-'));
   const app = createApp({
-    dbPath: path.join(tmpDir, 'e2e.db'),
+    dbPath: path.join(tmpDir, 'pgdata'),
     adminEmail: ADMIN_EMAIL,
     adminPassword: ADMIN_PASS,
     quiet: true,
@@ -540,6 +540,66 @@ async function main() {
     await page.waitForURL(/\/student$/);
     await page.goto(`${base}/admin/oversight`);
     await page.waitForURL(/\/student$/);
+
+    /* -------------------------------------------------- one-time admin setup */
+    step('Fresh deployment: the admin sign-in leads to the one-time setup page');
+    const freshDir = path.join(tmpDir, 'fresh');
+    const freshApp = createApp({ dbPath: path.join(freshDir, 'pgdata'), quiet: true });
+    try {
+      const freshAddr = await freshApp.listen(0);
+      const freshBase = `http://127.0.0.1:${freshAddr.port}`;
+      const setupCode = freshApp.db.bootSetup.code;
+      await context.clearCookies();
+      await page.goto(`${freshBase}/admin/login`);
+      await page.waitForURL(/\/admin\/setup$/);
+      await page.waitForSelector('#setup-form');
+
+      // The link printed in the server console prefills the setup code.
+      await page.goto(`${freshBase}/admin/setup?code=${encodeURIComponent(setupCode)}`);
+      await page.waitForSelector('#setup-form');
+      await page.waitForFunction((code) => document.querySelector('#setup-code').value === code, setupCode);
+      await shot('31-admin-setup');
+
+      // A wrong setup code is refused and nothing is created.
+      await page.fill('#setup-code', 'AAAA-BBBB-CCCC-DDDD');
+      await page.fill('#setup-name', 'Registrar');
+      await page.fill('#setup-email', 'registrar@college.edu');
+      await page.fill('#setup-password', 'Registrar-Pass-2026');
+      await page.fill('#setup-confirm', 'Registrar-Pass-2026');
+      await page.click('#setup-submit');
+      await page.waitForSelector('#setup-error:not([hidden])');
+      assert.match(await page.textContent('#setup-error'), /setup code is not valid/i);
+
+      // Mismatched confirmation is caught before sending anything.
+      await page.fill('#setup-code', setupCode);
+      await page.fill('#setup-confirm', 'Different-Pass-99');
+      await page.click('#setup-submit');
+      assert.match(await page.textContent('#setup-error'), /do not match/i);
+
+      // With the real code the administrator is created and signed in.
+      await page.fill('#setup-confirm', 'Registrar-Pass-2026');
+      await page.click('#setup-submit');
+      await page.waitForURL(/\/admin$/);
+      await page.waitForSelector('.page-title');
+      assert.equal((await page.textContent('.page-title')).trim(), 'Faculty accounts');
+      await shot('32-admin-setup-done');
+      await logout();
+
+      step('After setup: the setup page is closed and the new administrator signs in normally');
+      await context.clearCookies();
+      await page.goto(`${freshBase}/admin/setup`);
+      await page.waitForURL(/\/admin\/login$/);
+      await page.waitForSelector('#login-form');
+      await page.fill('#login-email', 'registrar@college.edu');
+      await page.fill('#login-password', 'Registrar-Pass-2026');
+      await page.click('#login-submit');
+      await page.waitForURL(/\/admin$/);
+      await page.waitForSelector('.page-title');
+      await logout();
+    } finally {
+      await freshApp.close();
+      try { fs.rmSync(freshDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
 
     step('No unexpected browser console errors were logged');
     assert.deepEqual(consoleErrors, [], `Browser errors:\n${consoleErrors.join('\n')}`);

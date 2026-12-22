@@ -3,9 +3,15 @@
 #   sudo cp /opt/examx/deploy/examx.service /etc/systemd/system/examx.service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now examx
-#   journalctl -u examx -n 50        # first run: prints the generated admin login once
+#   journalctl -u examx -n 60        # first start: prints the one-time admin setup link
 #
 # Put a TLS-terminating reverse proxy (see deploy/Caddyfile) in front of it.
+#
+# Database: set DATABASE_URL to your managed PostgreSQL connection string
+# (Neon, Supabase, RDS, Cloud SQL, Azure, Render, Railway, Fly …). Leave it
+# unset only for a single-machine trial — then ExamX keeps an embedded
+# PostgreSQL database under EXAMX_DB (default ./data/pgdata on the app user's
+# writable state directory).
 
 [Unit]
 Description=ExamX online examination platform
@@ -23,14 +29,16 @@ RestartSec=2
 Environment=NODE_ENV=production
 Environment=HOST=127.0.0.1
 Environment=PORT=3000
-Environment=EXAMX_DB=/var/lib/examx/examx.db
 Environment=EXAMX_COOKIE_SECURE=1
-
-# First start only — choose your own administrator login here. If you leave
-# these commented out, ExamX generates a random email + password and prints
-# them to the journal once.
-# Environment=EXAMX_ADMIN_EMAIL=you@college.edu
-# Environment=EXAMX_ADMIN_PASSWORD=choose-a-strong-password
+# Public URL used in the one-time setup link printed on first start:
+# Environment=EXAMX_PUBLIC_URL=https://examx.example.com
+# Managed PostgreSQL (recommended for real use):
+# Environment=DATABASE_URL=postgres://user:password@host/dbname?sslmode=require
+# Local embedded PostgreSQL directory, used only when DATABASE_URL is unset:
+# Environment=EXAMX_DB=/var/lib/examx/pgdata
+# Put DATABASE_URL in a root-owned EnvironmentFile instead of here so the
+# password is not world-readable:
+# EnvironmentFile=/etc/examx.env
 
 [Install]
 WantedBy=multi-user.target
