@@ -8,6 +8,8 @@ deploy/
 .zwork/
 .scratch-*/
 node_modules/
+.env*
+.vercel/
 *.log
 *.db
 .DS_Store
