@@ -112,7 +112,7 @@ The import keeps every id, copies admins, faculty, students, exams, questions, s
 | SQLite → PostgreSQL import | `scripts/import-sqlite.js` (`npm run db:import`) |
 | Hosting examples | `vercel.json` + `api/index.js` (Vercel), `render.yaml` (Render Blueprint: web service + PostgreSQL), `deploy/examx.service` (systemd), `deploy/Caddyfile` (reverse proxy + HTTPS) |
 | Tests | `tests/api.test.js`, `tests/browser.e2e.mjs`, generated screenshots in `tests/screenshots/` |
-| License | `LICENSE` — The Unlicense (public domain, no copyright; SPDX `Unlicense`) |
+| License | `LICENSE` — proprietary, **All rights reserved**; no use without written permission (`package.json`: `"license": "SEE LICENSE IN LICENSE"`) |
 | **Database — all live data** | **Managed PostgreSQL via `DATABASE_URL`** in any deployment. Without `DATABASE_URL`, a local embedded PostgreSQL database in `data/pgdata/` (override with `EXAMX_DB`). Both are excluded from git. |
 
 There are no uploads or other external services. The `data/` folder is excluded from git, as is `.env`-style runtime state.
@@ -448,4 +448,4 @@ npm run test:e2e     # 36-step browser walkthrough + screenshots (~2 min)
 
 ## License
 
-**The Unlicense** — ExamX is released into the **public domain** with **no copyright** and no restrictions. Anyone is free to copy, modify, publish, use, compile, sell or distribute this software, in source form or as a compiled binary, for any purpose, commercial or non-commercial, and by any means. The full text is in [`LICENSE`](LICENSE) (`package.json` carries `"license": "Unlicense"`, SPDX identifier `Unlicense`). The software is provided “as is”, without warranty of any kind.
+**Proprietary — All rights reserved.** ExamX is the property of Ashok Kondaparla and is protected by copyright law. **No permission is granted to use it**: without prior written permission from the copyright holder you may not use, copy, reproduce, modify, adapt, publish, distribute, sublicense, sell, rent, lease, host, deploy or otherwise make the software available, in whole or in part, in any form or by any means, commercial or non-commercial. Viewing or downloading the repository grants no license beyond viewing it on its hosting service. The full terms are in [`LICENSE`](LICENSE); `package.json` carries `"license": "SEE LICENSE IN LICENSE"`. Permission requests: see the contact link in `LICENSE`.
