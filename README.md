@@ -55,7 +55,7 @@ Operator recovery: `npm run admin:reset` writes a new password hash for username
 | `npm run dev`         | `node --watch server.js` (restarts on change)                             |
 | `npm run admin:reset` | Rotates the admin password for username `admin` (prints a strong generated password once, or sets `-- --password …`) and signs admin sessions out; never reopens first sign-in |
 | `npm run db:import`   | One-time import of an old ExamX 1.0 SQLite database (`-- --from data/examx.db --to <dir|url>`) into PostgreSQL |
-| `npm test`            | API/integration test suite (`node --test tests/api.test.js`, 36 tests)   |
+| `npm test`            | API/integration test suite (`node --test tests/api.test.js`, 39 tests)  |
 | `npm run test:e2e`    | Full browser walkthrough with Playwright + Microsoft Edge (36 steps)    |
 
 The E2E test resolves `playwright` via Node module resolution and launches the installed Edge (`channel: 'msedge'`); it needs Playwright available to the project or globally but does not add it as a project dependency.
@@ -104,7 +104,7 @@ The import keeps every id, copies admins, faculty, students, exams, questions, s
 | Front-end (vanilla ES modules, no build step) | `public/` — `index.html`, `favicon.svg`, `css/styles.css`, `js/` (`main.js`, `api.js`, `core.js`, `ui.js`, `assistant.js`, `views/`) |
 | Admin reset / recovery tool | `scripts/reset-admin.js` (`npm run admin:reset`) |
 | SQLite → PostgreSQL import | `scripts/import-sqlite.js` (`npm run db:import`) |
-| Hosting examples | `deploy/examx.service` (systemd), `deploy/Caddyfile` (reverse proxy + HTTPS) |
+| Hosting examples | `render.yaml` (Render Blueprint: web service + PostgreSQL), `deploy/examx.service` (systemd), `deploy/Caddyfile` (reverse proxy + HTTPS) |
 | Tests | `tests/api.test.js`, `tests/browser.e2e.mjs`, generated screenshots in `tests/screenshots/` |
 | **Database — all live data** | **Managed PostgreSQL via `DATABASE_URL`** in any deployment. Without `DATABASE_URL`, a local embedded PostgreSQL database in `data/pgdata/` (override with `EXAMX_DB`). Both are excluded from git. |
 
@@ -138,6 +138,41 @@ ExamX is one long-running Node.js process plus a PostgreSQL database. With `DATA
 - Environment: `DATABASE_URL=<your postgres connection string>`, `HOST=0.0.0.0`, `EXAMX_COOKIE_SECURE=1`.
 - First use: open `https://your-domain/admin/login`, sign in with username `admin`, and type + confirm the password you want — that becomes the admin password permanently.
 - Run one web instance (session/rate-limit state is in memory). The database is sized and scaled separately from the web service.
+
+#### Render, step by step
+
+`render.yaml` in the repository root is a Render Blueprint that creates both the web service and a PostgreSQL database and wires them together.
+
+**Fast path — Blueprint (one click):**
+
+1. Sign in at [dashboard.render.com](https://dashboard.render.com) (GitHub sign-in works) and click **New + → Blueprint**.
+2. Pick the **ExamX** repository (this one). Render reads `render.yaml` and shows the web service `examx` and the database `examx-db`.
+3. Click **Apply**. Render provisions PostgreSQL, builds with `npm install`, starts with `npm start`, and injects `DATABASE_URL` from the database automatically. `HOST=0.0.0.0`, `EXAMX_COOKIE_SECURE=1` and Node 24 are already set in the file.
+4. When the deploy turns green, open `https://<your-service>.onrender.com/admin/login`. Sign in with username **`admin`** and type + confirm the password you want — that sets the admin password permanently. Then create faculty accounts and continue as usual.
+5. Future pushes to `main` on GitHub redeploy automatically.
+
+**Manual path — dashboard only (if you prefer, or if the Blueprint's `plan: free` is not accepted for PostgreSQL on your account):**
+
+1. **New + → PostgreSQL**: pick a name (`examx-db`), region close to your users, and the free/cheapest plan you're offered. After it is created, copy the **Internal Database URL** (same region as the web service) or the **External Database URL**.
+2. **New + → Web Service** → connect the GitHub repository. Settings:
+   - **Runtime:** Node (Node 24)
+   - **Build command:** `npm install`
+   - **Start command:** `npm start`
+   - **Health check path:** `/`
+3. **Environment variables** on the web service:
+   - `DATABASE_URL` = the database URL from step 1
+   - `HOST` = `0.0.0.0`
+   - `EXAMX_COOKIE_SECURE` = `1`
+   - `NODE_VERSION` = `24` (optional if Render already picks Node 24)
+4. **Deploy**, then open `https://<your-service>.onrender.com/admin/login` and set the admin password on first sign-in.
+
+Render notes:
+
+- The web service's disk is ephemeral, so **the managed database is mandatory** — without `DATABASE_URL` the app would fall back to its embedded database inside the container and lose data on every deploy. Both paths above set `DATABASE_URL`.
+- The database schema and the fixed `admin` account are created automatically at first boot; no manual migration step exists.
+- Free instances sleep after idle time: the first visit afterwards takes a few seconds to wake up. Render's free-tier terms change over time — if free PostgreSQL is not offered to you, use the cheapest paid plan or a free Postgres from Neon/Supabase as `DATABASE_URL`.
+- Keep **one** web instance (in-memory sessions and login rate limits assume a single process).
+- No build step exists for the front-end: `npm install` only fetches `pg` and the embedded PGlite module; `public/` is served as-is.
 
 ### Option B — VPS with systemd + Caddy
 
@@ -221,6 +256,17 @@ Open ports 80 and 443 in the firewall; the app port 3000 stays bound to localhos
   - **Auto-submit** also happens at the personal timer (`time_limit`) or when the exam window closes, whichever comes first (`exam_window_closed`) — even mid-answer, and even if the student's browser is closed (the server sweeps overdue attempts on every API request).
   - **Manual submit** requires confirmation. After submission a confirmation page states whether it was submitted normally or auto-submitted and why.
 - **Results** stay hidden until the faculty member releases them. When released, the student sees a score ring, total, per-question marks, their answer and the faculty comment. An exam the student never attempted shows no result.
+- **Exam notifications** (see below): alerted once when an exam starts, and once again 30 minutes before its window closes.
+
+### Exam notifications (students)
+
+While a student is signed in to any student page, ExamX polls `GET /api/student/notifications` every 15 seconds and shows any new alert as an in-app toast — and also as a native browser notification if the student allowed notifications for the site (the sidebar has an optional **Enable exam alerts** button that asks for permission; dismissing it keeps in-app toasts only).
+
+- **Exam started** — when an exam window opens (`start_at` reached, exam still live), students of that class/section who have not started that exam yet are told once: *“Exam started: ‘…’ is open now — go to My exams to begin.”*
+- **Ending soon** — 30 minutes before the window closes (`end_at − 30 min`), every student with an attempt still in progress is reminded once: *“Ending soon: ‘…’ closes in N min — finish and submit your answers.”*
+- **Delivered once per student, per exam, per alert type.** The server records each alert in `student_notifications` (`UNIQUE (student_id, exam_id, type)` + `ON CONFLICT DO NOTHING`), so the same alert never repeats across polls, reloads or devices. A student who already started gets the ending-soon reminder but no "exam started" alert; a student who already submitted gets neither; students in other sections never see the exam's alerts. If a student first polls inside the final 30 minutes, only the ending-soon reminder is sent.
+- Polling stops when the student logs out, when the session expires, or when a non-student route renders. The route is student-only (`401` anonymous, `403` faculty/admin). Native browser notifications are best-effort (browsers may require HTTPS and a user gesture; denied permission simply leaves the in-app toasts).
+- Code: route in `src/routes/student.js`, table in `src/db.js`, poller in `public/js/notifications.js`, toast styles in `public/css/styles.css`.
 
 ### ExamX Assistant (floating chat, students & faculty)
 
@@ -239,9 +285,9 @@ Every page — landing, all three login screens, student/faculty/admin workspace
 
 ### Look & motion
 
-The interface uses a cool, natural palette — mist-blue surfaces, deep-ocean chrome, ocean-blue Admin / teal Faculty / berry Student accents — with organic shapes and gentle motion:
+The interface uses a natural, earthy palette — warm linen surfaces, ivory paper, deep forest-green chrome, terracotta Admin / forest-green Faculty / golden-ochre Student accents — with organic shapes and gentle motion. The **ExamX logo is a leaf mark** (leaf outline in a forest-green rounded badge) on the landing brand, the app-shell sidebar, the boot screen, the exam-room badge and the favicon. The landing hero shows only the headline and its one-line summary (the three feature bullets and the "Invitation-only access" note were removed).
 
-- a slowly drifting soft-light backdrop (sky, mint, blush, lilac) with a faint paper grain overlay;
+- a slowly drifting soft-light backdrop (sage, sand, amber, clay) with a faint paper grain overlay;
 - morphing organic blobs behind the landing hero and login aside, floating hero paper cards, and a gradient accent on the hero headline;
 - staggered page-entrance animations (`.view-enter` is added by the router on each real navigation, so in-view repaints such as student search don't replay it); modals, toasts and the assistant panel open with a spring easing; cards, buttons, inputs, nav items and the assistant button have soft hover/focus micro-interactions;
 - fully responsive to `prefers-reduced-motion: reduce`: drifting/floating animations stop, entrance animations and transitions collapse to instant, and smooth scrolling is turned off.
@@ -262,9 +308,10 @@ PostgreSQL (managed `DATABASE_URL` or embedded PGlite — identical schema). Dat
 | `exam_submissions`    | `exam_id`, `student_id` (unique pair → one attempt), `status` (`in_progress`/`submitted`/`auto_submitted`), `started_at`, `deadline_at`, `submitted_at`, `auto_submitted`, `auto_submit_reason`, `violation_count` |
 | `submission_answers`  | `submission_id`, `question_id`, `answer_text`, `marks_awarded`, `faculty_comment`, `updated_at` |
 | `violation_log`       | `submission_id`, `exam_id`, `student_id`, `type` (`tab_switch`/`window_blur`/`paste_attempt`), `occurred_at` |
+| `student_notifications` | `student_id`, `exam_id`, `type` (`exam_started`/`exam_ending_soon`), `created_at` — unique `(student_id, exam_id, type)` so each alert is delivered once |
 | `sessions`            | `token_hash`, `user_type`, `user_id`, `created_at`, `expires_at` |
 
-Emails are unique across faculty and students (case-insensitive); the admin is identified only by username `admin`. Existing databases from earlier builds are upgraded in place at boot (idempotent `ALTER TABLE` migrations: `admins.username` added and set to `admin`, password columns relaxed to nullable, `password_set_at` added). Deleting a draft exam cascades to its questions; submissions and answers cascade with their parent rows.
+Emails are unique across faculty and students (case-insensitive); the admin is identified only by username `admin`. Existing databases from earlier builds are upgraded in place at boot (idempotent `ALTER TABLE` migrations: `admins.username` added and set to `admin`, password columns relaxed to nullable, `password_set_at` added; `student_notifications` is a new `CREATE TABLE IF NOT EXISTS`). Deleting a draft exam cascades to its questions; submissions and answers cascade with their parent rows; notification rows cascade with their student and exam.
 
 ---
 
@@ -278,6 +325,7 @@ scripts/
 deploy/
   examx.service         systemd unit example (VPS)
   Caddyfile             Caddy reverse-proxy example with automatic HTTPS
+render.yaml             Render Blueprint: web service + managed PostgreSQL, DATABASE_URL wired automatically
 src/
   app.js                request pipeline: security headers + CSP, Origin check on mutating API calls,
                         session sweep, routing, JSON error shape, static files fallback
@@ -299,7 +347,7 @@ src/
   routes/faculty.js     students CRUD (no passwords, no reset), exams CRUD + publish/close/delete, submit listing,
                         grading, release (with blockers), scoping to the owning faculty member
   routes/student.js     exam list/detail, start/resume, answer autosave, violations, submit,
-                        results (gated by results_released_at)
+                        results (gated by results_released_at), exam notifications (started / ending soon)
   routes/assistant.js   POST /api/assistant/chat — students & faculty only, active-exam guard, rate limit
   static.js             serves public/ with SPA history fallback
 public/                 vanilla-JS ES-module SPA, no build step
@@ -308,10 +356,11 @@ public/                 vanilla-JS ES-module SPA, no build step
   js/api.js             fetch wrapper (same-origin cookies, X-Server-Time offset, 401 handling)
   js/core.js, js/ui.js  state, navigation, icons, formatters, modals, toasts, shell, footerCredit
   js/assistant.js       floating ExamX Assistant widget (student & faculty)
+  js/notifications.js   student exam alerts poller (15 s) → toast + optional native Notification
   js/views/…            landing/auth (login + first-sign-in confirm), admin, faculty dashboard, student pages,
                         exam form, exam detail, grading, exam room, results
 tests/
-  api.test.js           36 API/integration tests against an injectable clock
+  api.test.js           39 API/integration tests against an injectable clock
   browser.e2e.mjs       full Playwright walkthrough (first sign-ins, assistant, fresh deployment), screenshots → tests/screenshots/
 ```
 
@@ -346,10 +395,10 @@ tests/
 ## Tests
 
 ```bash
-npm test             # 36 API tests, ~60 s (each test boots an in-memory PostgreSQL/PGlite instance)
+npm test             # 39 API tests, ~70 s (each test boots an in-memory PostgreSQL/PGlite instance)
 npm run test:e2e     # 36-step browser walkthrough + screenshots (~2 min)
 ```
 
-- **API suite** (`tests/api.test.js`) boots the app on an in-memory PostgreSQL (PGlite) with an **injectable clock** and covers auth/role guards, the first-sign-in model (fixed username `admin` starts password-less; confirmation required; mismatch/weak passwords refused without saving; password saved once and required afterwards; a second attempt with a confirmation is rejected; reopening the database never resets it; each faculty/student account sets its own password once; deactivated accounts cannot claim), admin faculty management and deactivation, student CRUD, exam lifecycle, scoping, start/resume/one-attempt, autosave locking, violation counting and threshold auto-submit, manual submit, window-end and duration auto-submit sweeps, grading validation and locking, release blockers and release, student results visibility, the ExamX Assistant (role access, role-aware answers, privacy refusals with real answer/mark data in the database, exam-content refusals, total silence during an active exam and recovery after submit), and that the engine really is PostgreSQL with all tables present.
-- **Browser E2E** (`tests/browser.e2e.mjs`) drives the real UI in headless Edge through the whole story — admin first sign-in sets the password, admin creates faculty (no password) and faculty first sign-in sets theirs, faculty adds two students (no passwords) who each set their own on first login, students ask the assistant (help answered, other students' data refused, assistant hidden and API blocked mid-exam), one student loses violations (paste, blur, tab switch) and is auto-submitted after a reload-resume, the other submits manually, faculty grades and releases, students see results, admin wrong-password rejection after the password is set, footer credit on landing/login/workspaces/exam/not-found, role guards bounce, and a fresh deployment walks through the fixed-username first sign-in and shows the old setup page is gone; no unexpected console errors occur. Screenshots land in `tests/screenshots/`.
+- **API suite** (`tests/api.test.js`) boots the app on an in-memory PostgreSQL (PGlite) with an **injectable clock** and covers auth/role guards, the first-sign-in model (fixed username `admin` starts password-less; confirmation required; mismatch/weak passwords refused without saving; password saved once and required afterwards; a second attempt with a confirmation is rejected; reopening the database never resets it; each faculty/student account sets its own password once; deactivated accounts cannot claim), admin faculty management and deactivation, student CRUD, exam lifecycle, scoping, start/resume/one-attempt, autosave locking, violation counting and threshold auto-submit, manual submit, window-end and duration auto-submit sweeps, grading validation and locking, release blockers and release, student results visibility, exam notifications (student-only access, "exam started" once when the window opens, "ending soon" once at exactly 30 minutes before the end, per-section scoping, submitted/in-progress students handled separately, rows persisted in `student_notifications`), the ExamX Assistant (role access, role-aware answers, privacy refusals with real answer/mark data in the database, exam-content refusals, total silence during an active exam and recovery after submit), and that the engine really is PostgreSQL with all tables present.
+- **Browser E2E** (`tests/browser.e2e.mjs`) drives the real UI in headless Edge through the whole story — admin first sign-in sets the password, admin creates faculty (no password) and faculty first sign-in sets theirs, faculty adds two students (no passwords) who each set their own on first login, students ask the assistant (help answered, other students' data refused, assistant hidden and API blocked mid-exam), one student loses violations (paste, blur, tab switch) and is auto-submitted after a reload-resume, the other submits manually, faculty grades and releases, students see results, admin wrong-password rejection after the password is set, footer credit on landing/login/workspaces/exam/not-found, role guards bounce, and a fresh deployment walks through the fixed-username first sign-in and shows the old setup page is gone; the landing check asserts the removed hero points and invitation note are absent and the leaf brand mark is present, and the student dashboard asserts the "Exam started" alert toast arrives; no unexpected console errors occur. Screenshots land in `tests/screenshots/`.
 - The `pg` driver path used for managed PostgreSQL was exercised against a PostgreSQL wire-protocol server (`pglite-server`) during development: schema creation, `RETURNING id`, transactions, numeric parsing and error propagation.

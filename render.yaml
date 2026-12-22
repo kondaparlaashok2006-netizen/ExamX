@@ -1,0 +1,41 @@
+# Render Blueprint — one web service + one managed PostgreSQL database.
+#
+# How to use it:
+#   1. Push this repository to GitHub (already done).
+#   2. In Render: "New +" → "Blueprint" → pick the repository → Apply.
+#   3. Render creates the database and the web service below and wires
+#      DATABASE_URL from the database connection string automatically.
+#   4. Open https://<service>.onrender.com/admin/login, sign in with username
+#      "admin" and choose the administrator password on first sign-in.
+#
+# Notes:
+#   - If Render no longer offers `plan: free` for PostgreSQL on your account,
+#     change the database plan below to the cheapest paid plan (e.g. basic-256mb),
+#     or create a free PostgreSQL at Neon/Supabase and paste its connection
+#     string into DATABASE_URL on the web service instead.
+#   - Keep exactly one web instance: sessions and login rate limits live in memory.
+databases:
+  - name: examx-db
+    databaseName: examx
+    user: examx
+    plan: free
+
+services:
+  - type: web
+    name: examx
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: HOST
+        value: 0.0.0.0
+      - key: EXAMX_COOKIE_SECURE
+        value: "1"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: examx-db
+          property: connectionString

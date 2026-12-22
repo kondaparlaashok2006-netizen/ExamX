@@ -58,8 +58,7 @@ export function landingView(root) {
   root.innerHTML = `
   <div class="landing">
     <header class="landing-nav">
-      <a class="brand brand-dark" href="/" data-link><span class="brand-mark">X</span><span class="brand-name">ExamX</span></a>
-      <div class="landing-nav-note">${icon('lock', 14)} Invitation-only access</div>
+      <a class="brand brand-dark" href="/" data-link><span class="brand-mark">${icon('leaf', 18)}</span><span class="brand-name">ExamX</span></a>
     </header>
 
     <section class="hero">
@@ -67,11 +66,6 @@ export function landingView(root) {
         <div class="eyebrow">Online essay examinations</div>
         <h1 class="hero-title">Exams, without<br>the <em>chaos.</em></h1>
         <p class="hero-sub">ExamX is a calm, locked-down essay examination room for your institution — scheduled windows, server-synced timers, integrity monitoring, and one shared results release.</p>
-        <ul class="hero-points">
-          <li>${icon('clock', 16)} Server-enforced windows &amp; timers</li>
-          <li>${icon('shield', 16)} Violation monitoring with auto-submit</li>
-          <li>${icon('award', 16)} Grading &amp; all-at-once release</li>
-        </ul>
       </div>
       <div class="hero-art" aria-hidden="true">
         <div class="paper paper-back"></div>
@@ -126,7 +120,7 @@ export function loginView(root, ctx, role) {
   root.innerHTML = `
   <div class="auth">
     <aside class="auth-aside">
-      <a class="brand brand-light" href="/" data-link><span class="brand-mark">X</span><span class="brand-name">ExamX</span></a>
+      <a class="brand brand-light" href="/" data-link><span class="brand-mark">${icon('leaf', 18)}</span><span class="brand-name">ExamX</span></a>
       <div class="auth-aside-body">
         <div class="auth-role-ic">${icon(meta.icon, 26)}</div>
         <div class="eyebrow eyebrow-light">${meta.eyebrow}</div>

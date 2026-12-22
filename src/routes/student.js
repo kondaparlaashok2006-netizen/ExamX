@@ -6,6 +6,7 @@ import { json } from '../http.js';
 import { bodyOf, HttpError, iso, toId, tx } from '../util.js';
 
 const MAX_ANSWER_CHARS = 50000;
+const ENDING_SOON_MS = 30 * 60 * 1000;
 
 function scopeExam(db, user, examId) {
   const exam = db.prepare(`
@@ -331,5 +332,71 @@ export function registerStudentRoutes(router, { db, now }) {
       total_max: totalMax,
       server_now: ctx.now,
     });
+  });
+
+  /**
+   * Exam alerts for the signed-in student. Each notification is delivered once
+   * per student per exam and stored in student_notifications:
+   *   - exam_started      → the exam window has just opened (students who haven't started yet)
+   *   - exam_ending_soon  → 30 minutes before the exam window closes
+   */
+  router.get('/api/student/notifications', student, (ctx) => {
+    const user = ctx.user;
+    const nowMs = ctx.now;
+    const exams = db.prepare(`
+      SELECT id, title, start_at, end_at FROM exams
+      WHERE faculty_id = ? AND class_section = ? AND status = 'live'
+      ORDER BY start_at, id
+    `).all(user.faculty_id, user.class_section);
+
+    const seen = new Set(
+      db.prepare('SELECT exam_id, type FROM student_notifications WHERE student_id = ?').all(user.id)
+        .map((r) => `${r.exam_id}:${r.type}`),
+    );
+    const subs = new Map(
+      db.prepare('SELECT exam_id, status FROM exam_submissions WHERE student_id = ?').all(user.id)
+        .map((r) => [r.exam_id, r.status]),
+    );
+    const insert = db.prepare(`
+      INSERT INTO student_notifications (student_id, exam_id, type, created_at)
+      VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
+    `);
+
+    const ts = iso(nowMs);
+    const notifications = [];
+    for (const exam of exams) {
+      const startMs = Date.parse(exam.start_at);
+      const endMs = Date.parse(exam.end_at);
+      if (!(nowMs >= startMs && nowMs < endMs)) continue;
+
+      const subStatus = subs.get(exam.id) || null;
+      const finished = subStatus === 'submitted' || subStatus === 'auto_submitted';
+      const endingSoon = nowMs >= endMs - ENDING_SOON_MS;
+
+      let type = null;
+      if (endingSoon) {
+        if (!finished) type = 'exam_ending_soon';
+      } else if (!subStatus) {
+        type = 'exam_started';
+      }
+      if (!type || seen.has(`${exam.id}:${type}`)) continue;
+
+      const res = insert.run(user.id, exam.id, type, ts);
+      if (Number(res.changes) <= 0) continue;
+
+      const minsLeft = Math.max(1, Math.ceil((endMs - nowMs) / 60000));
+      notifications.push({
+        exam_id: exam.id,
+        type,
+        title: exam.title,
+        message: type === 'exam_started'
+          ? `Exam started: “${exam.title}” is open now — go to My exams to begin.`
+          : `Ending soon: “${exam.title}” closes in ${minsLeft} min — finish and submit your answers.`,
+        end_at: exam.end_at,
+        created_at: ts,
+      });
+    }
+
+    return json(ctx.res, 200, { notifications, server_now: nowMs });
   });
 }

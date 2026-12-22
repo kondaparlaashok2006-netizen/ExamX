@@ -1337,6 +1337,141 @@ describe('ExamX Assistant', () => {
   });
 });
 
+describe('exam notifications', () => {
+  test('notifications are private to the signed-in student', async () => {
+    const fac = await makeFaculty('Dr. Ada Rao', 'ada@college.edu');
+    const stu = await makeStudent(fac, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu' });
+    const student = await loginStudent('r1@college.edu', stu.password);
+    const detail = await makeExam(fac);
+    await publish(fac, detail.exam.id);
+
+    const anon = await new Client(base).get('/api/student/notifications');
+    assert.equal(anon.status, 401);
+    const asFaculty = await fac.client.get('/api/student/notifications');
+    assert.equal(asFaculty.status, 403);
+    const asAdmin = await admin.get('/api/student/notifications');
+    assert.equal(asAdmin.status, 403);
+
+    const ok = await student.get('/api/student/notifications');
+    assert.equal(ok.status, 200);
+    assert.ok(Array.isArray(ok.data.notifications));
+    assert.equal(ok.data.server_now, clock);
+  });
+
+  test('"exam started" fires once when the window opens and "ending soon" fires once 30 minutes before it closes', async () => {
+    const fac = await makeFaculty('Dr. Ada Rao', 'ada@college.edu');
+    const stu = await makeStudent(fac, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu' });
+    const student = await loginStudent('r1@college.edu', stu.password);
+    const startAt = BASE + HOUR;
+    const endAt = BASE + 3 * HOUR;
+    const detail = await makeExam(fac, {
+      start_at: new Date(startAt).toISOString(),
+      end_at: new Date(endAt).toISOString(),
+      duration_minutes: 30,
+    });
+    await publish(fac, detail.exam.id);
+
+    // Before the window opens there is nothing to announce.
+    clock = startAt - MIN;
+    let r = await student.get('/api/student/notifications');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data.notifications, []);
+
+    // The exam starts: one "exam started" alert, delivered exactly once.
+    clock = startAt;
+    r = await student.get('/api/student/notifications');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.notifications.length, 1);
+    const started = r.data.notifications[0];
+    assert.equal(started.exam_id, detail.exam.id);
+    assert.equal(started.type, 'exam_started');
+    assert.equal(started.title, 'Midterm Essay');
+    assert.match(started.message, /Exam started/);
+    assert.match(started.message, /Midterm Essay/);
+    assert.equal(started.end_at, new Date(endAt).toISOString());
+    assert.deepEqual((await student.get('/api/student/notifications')).data.notifications, []);
+
+    // 31 minutes before the end: no reminder yet.
+    clock = endAt - 31 * MIN;
+    r = await student.get('/api/student/notifications');
+    assert.deepEqual(r.data.notifications, []);
+
+    // Exactly 30 minutes before the end: one "ending soon" reminder, delivered once.
+    clock = endAt - 30 * MIN;
+    r = await student.get('/api/student/notifications');
+    assert.equal(r.data.notifications.length, 1);
+    const soon = r.data.notifications[0];
+    assert.equal(soon.exam_id, detail.exam.id);
+    assert.equal(soon.type, 'exam_ending_soon');
+    assert.match(soon.message, /Ending soon/);
+    assert.match(soon.message, /30 min/);
+    assert.deepEqual((await student.get('/api/student/notifications')).data.notifications, []);
+    // Still no repeat on a later poll inside the final half hour.
+    clock = endAt - 5 * MIN;
+    assert.deepEqual((await student.get('/api/student/notifications')).data.notifications, []);
+
+    // After the window closes: nothing more to announce.
+    clock = endAt;
+    assert.deepEqual((await student.get('/api/student/notifications')).data.notifications, []);
+
+    // Both alerts are recorded server-side for this student and exam.
+    const rows = app.db.prepare('SELECT type FROM student_notifications WHERE student_id = ? AND exam_id = ? ORDER BY id')
+      .all(stu.record.id, detail.exam.id).map((x) => x.type);
+    assert.deepEqual(rows, ['exam_started', 'exam_ending_soon']);
+  });
+
+  test('alerts respect class sections and each student\'s own attempt state', async () => {
+    const fac = await makeFaculty('Dr. Ada Rao', 'ada@college.edu');
+    const a1 = await makeStudent(fac, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu', section: 'CSE-A' });
+    const a2 = await makeStudent(fac, { name: 'Sita', roll: 'R2', email: 'r2@college.edu', section: 'CSE-A' });
+    const b1 = await makeStudent(fac, { name: 'Bina', roll: 'R3', email: 'r3@college.edu', section: 'CSE-B' });
+    const cA1 = await loginStudent('r1@college.edu', a1.password);
+    const cA2 = await loginStudent('r2@college.edu', a2.password);
+    const cB1 = await loginStudent('r3@college.edu', b1.password);
+    const endAt = BASE + 3 * HOUR;
+    const detail = await makeExam(fac, {
+      start_at: new Date(BASE).toISOString(),
+      end_at: new Date(endAt).toISOString(),
+      duration_minutes: 180,
+    });
+    await publish(fac, detail.exam.id);
+
+    // Ravi starts straight away, before any poll.
+    const ravi = await startExam(cA1, detail.exam.id);
+
+    // At the start: Sita (who has not begun) is told the exam is open; Ravi, already in it, is not.
+    let r = await cA2.get('/api/student/notifications');
+    assert.equal(r.data.notifications.length, 1);
+    assert.equal(r.data.notifications[0].type, 'exam_started');
+    assert.deepEqual((await cA1.get('/api/student/notifications')).data.notifications, []);
+
+    // Sita starts and submits early; she has finished before the reminder window arrives.
+    const sita = await startExam(cA2, detail.exam.id);
+    await cA2.put(`/api/student/submissions/${sita.submission.id}/answers`, answersBody(sita, 'Done early.'));
+    const sub = await cA2.post(`/api/student/submissions/${sita.submission.id}/submit`, {});
+    assert.equal(sub.status, 200, JSON.stringify(sub.data));
+
+    // 30 minutes before the end.
+    clock = endAt - 30 * MIN;
+
+    // Another section never sees this exam's alerts.
+    assert.deepEqual((await cB1.get('/api/student/notifications')).data.notifications, []);
+
+    // Ravi is still writing: he gets the "ending soon" reminder.
+    const raviReminder = await cA1.get('/api/student/notifications');
+    assert.equal(raviReminder.data.notifications.length, 1);
+    assert.equal(raviReminder.data.notifications[0].type, 'exam_ending_soon');
+    assert.match(raviReminder.data.notifications[0].message, /Ending soon/);
+    assert.ok(ravi.submission.id);
+
+    // Sita already handed in: no reminder, and her only alert was the "exam started" one.
+    assert.deepEqual((await cA2.get('/api/student/notifications')).data.notifications, []);
+    const sitaRows = app.db.prepare('SELECT type FROM student_notifications WHERE student_id = ? AND exam_id = ?')
+      .all(a2.record.id, detail.exam.id).map((x) => x.type);
+    assert.deepEqual(sitaRows, ['exam_started']);
+  });
+});
+
 function s2SessionQuestions(detail) {
   return detail.questions.map((q) => ({ id: q.id }));
 }
@@ -1351,7 +1486,7 @@ describe('database engine', () => {
       SELECT table_name FROM information_schema.tables
       WHERE table_schema = 'public' ORDER BY table_name
     `).all().map((r) => r.table_name);
-    for (const t of ['admins', 'faculty', 'students', 'exams', 'exam_questions', 'exam_submissions', 'submission_answers', 'violation_log', 'sessions']) {
+    for (const t of ['admins', 'faculty', 'students', 'exams', 'exam_questions', 'exam_submissions', 'submission_answers', 'violation_log', 'student_notifications', 'sessions']) {
       assert.ok(tables.includes(t), `expected table ${t} in the database`);
     }
     assert.ok(!tables.some((t) => /sqlite/i.test(t)));

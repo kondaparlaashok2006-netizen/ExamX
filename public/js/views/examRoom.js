@@ -211,7 +211,7 @@ function mountRoom(root, ctx, session) {
   <div class="exam-shell" data-role="student">
     <header class="exam-top">
       <div class="exam-top-left">
-        <div class="exam-badge">X</div>
+        <div class="exam-badge">${icon('leaf', 17)}</div>
         <div class="exam-top-titles">
           <div class="exam-top-title">${esc(exam.title)}</div>
           <div class="exam-top-sub">${esc(exam.subject)} · ${esc(exam.class_section)}</div>

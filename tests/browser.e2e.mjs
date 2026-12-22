@@ -109,7 +109,15 @@ async function main() {
     assert.match(await page.textContent('.hero-title'), /Exams, without/);
     assert.equal(await page.locator('.role-card').count(), 3);
     assert.equal(await footerText(), FOOTER);
-    assert.ok(!(await page.textContent('.landing')).includes('Online SA Examination'), 'the old watermark tag is gone');
+    const landingText = await page.textContent('.landing');
+    assert.ok(!landingText.includes('Online SA Examination'), 'the old watermark tag is gone');
+    assert.ok(!landingText.includes('Invitation-only access'), 'the invitation-only note at the top is gone');
+    assert.ok(!landingText.includes('Server-enforced windows'), 'hero point 1 is gone');
+    assert.ok(!landingText.includes('Violation monitoring'), 'hero point 2 is gone');
+    assert.ok(!landingText.includes('Grading & all-at-once'), 'hero point 3 is gone');
+    assert.equal(await page.locator('.hero-points, .landing-nav-note').count(), 0, 'the removed landing elements leave no empty shells');
+    assert.ok(await page.locator('.landing .brand-mark svg').first().isVisible(), 'the brand mark is the leaf logo');
+    assert.equal((await page.locator('.landing .brand-mark').first().textContent()).trim(), '', 'no letter X brand mark remains');
     await shot('01-landing');
 
     step('Role guard: unauthenticated visitor is sent to the matching login');
@@ -319,6 +327,11 @@ async function main() {
     assert.match(await page.textContent('.exam-card >> nth=0'), /Open now/);
     assert.equal(await footerText(), FOOTER);
     assert.ok(await page.locator('#assistant-fab').isVisible(), 'students have the assistant widget');
+    // Exam alerts: both exams are live when Ravi first signs in, so the first poll announces them.
+    // (The first-login welcome toast may already be in the stack, so wait for the exam alert text itself.)
+    await page.waitForFunction(() => /Exam started/i.test(document.querySelector('.toast-stack')?.textContent || ''), null, { timeout: 10000 });
+    assert.match(await page.textContent('.toast-stack'), /Midterm Essay/, 'the alert names the exam that just opened');
+    assert.equal(await page.locator('#enable-alerts').count(), 1, 'students get an opt-in control for browser alerts');
     await shot('13-student-dashboard');
 
     step('Student asks the assistant: platform help works, other students’ data is refused');

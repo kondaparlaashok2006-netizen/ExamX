@@ -133,6 +133,15 @@ CREATE TABLE IF NOT EXISTS violation_log (
   occurred_at   TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS student_notifications (
+  id         SERIAL PRIMARY KEY,
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  exam_id    INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+  type       TEXT NOT NULL CHECK (type IN ('exam_started', 'exam_ending_soon')),
+  created_at TEXT NOT NULL,
+  UNIQUE (student_id, exam_id, type)
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_type  TEXT NOT NULL CHECK (user_type IN ('admin', 'faculty', 'student')),
@@ -148,6 +157,7 @@ CREATE INDEX IF NOT EXISTS idx_submissions_exam ON exam_submissions(exam_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_student ON exam_submissions(student_id);
 CREATE INDEX IF NOT EXISTS idx_answers_submission ON submission_answers(submission_id);
 CREATE INDEX IF NOT EXISTS idx_violations_submission ON violation_log(submission_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_student ON student_notifications(student_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_type, user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 `;

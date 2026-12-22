@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { resetAssistant, syncAssistant } from './assistant.js';
 import { homePath, navigate, setUser, state } from './core.js';
+import { startExamAlerts, stopExamAlerts } from './notifications.js';
 import { esc, footerCredit, icon, toast } from './ui.js';
 import { adminDashboardView, adminOversightView } from './views/admin.js';
 import { examFormView } from './views/examForm.js';
@@ -65,10 +66,34 @@ function notFoundHtml() {
     </div>`;
 }
 
+/** Optional browser notifications: the sidebar button asks for permission on a click. */
+function bindAlertButton() {
+  const btn = document.getElementById('enable-alerts');
+  if (!btn) return;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'default') {
+    btn.hidden = true;
+    return;
+  }
+  btn.addEventListener('click', async () => {
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        toast('Browser exam alerts are on — you’ll be notified when exams start or are ending soon.', 'success');
+      } else {
+        toast('Browser alerts weren’t enabled. In-app notifications will still appear here.', 'info');
+      }
+    } catch {
+      toast('Browser alerts aren’t available here. In-app notifications will still appear here.', 'info');
+    }
+    btn.hidden = true;
+  });
+}
+
 async function render() {
   const token = ++renderToken;
   for (const fn of cleanups) { try { fn(); } catch { /* ignore */ } }
   cleanups = [];
+  stopExamAlerts();
 
   const root = document.getElementById('app');
   const path = location.pathname;
@@ -116,11 +141,14 @@ async function render() {
     root.innerHTML = `<div class="exam-message-wrap"><div class="card exam-message"><h1 class="exam-message-title">Something went wrong</h1><p class="exam-message-text">${esc(err.message || 'Unexpected error')}</p><a class="btn btn-secondary" href="/" data-link>Back to home</a></div>${footerCredit()}</div>`;
   }
   if (token !== renderToken) return;
+  bindAlertButton();
   playEnter(root);
+  if (state.user && state.user.role === 'student' && route.role === 'student') startExamAlerts();
 }
 
 async function doLogout() {
   try { await api('POST', '/api/auth/logout', undefined, { allow401: true }); } catch { /* ignore */ }
+  stopExamAlerts();
   setUser(null);
   resetAssistant();
   navigate('/', { replace: true });
@@ -146,6 +174,7 @@ function onClick(e) {
 
 function onUnauthorized() {
   if (!state.user) return;
+  stopExamAlerts();
   setUser(null);
   resetAssistant();
   toast('Your session has expired. Please sign in again.', 'warning');

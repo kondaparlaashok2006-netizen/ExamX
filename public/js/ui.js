@@ -46,6 +46,8 @@ const ICONS = {
   play: '<path d="M6 4l14 8-14 8V4z"/>',
   flag: '<path d="M5 22V4M5 4h12l-2 4 2 4H5"/>',
   'message-circle': '<path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.3 8.9 8.9 0 0 1-3.8-.8L3 21l1.5-4.7A8.1 8.1 0 0 1 3.5 11.5 8.4 8.4 0 0 1 12 3.2a8.4 8.4 0 0 1 9 8.3z"/>',
+  leaf: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
 };
 
 export function icon(name, size = 18) {
@@ -345,10 +347,11 @@ export function shell({ role, active = '', eyebrow = '', title = '', subtitle = 
   <div class="app-shell">
     <aside class="sidebar">
       <a class="brand brand-light" href="${homePath(role)}" data-link>
-        <span class="brand-mark">X</span><span class="brand-name">ExamX</span>
+        <span class="brand-mark">${icon('leaf', 18)}</span><span class="brand-name">ExamX</span>
       </a>
       <div class="side-role">${ROLE_LABEL[role]}</div>
       <nav class="side-nav" aria-label="Main navigation">${nav}</nav>
+      ${role === 'student' ? `<button type="button" class="side-alert" id="enable-alerts">${icon('bell', 16)}<span>Enable exam alerts</span></button>` : ''}
       <div class="side-user">
         <div class="avatar">${esc(initials(u.name))}</div>
         <div class="side-user-meta">
