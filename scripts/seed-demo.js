@@ -151,6 +151,13 @@ export function seedDemo(db, nowMs = Date.now()) {
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(faculty.id, DEMO.branch, DEMO.year, DEMO.section, f.subject, ts);
     }
+    // Older demo builds used the section label CS-301 before branches/year/section
+    // existed; the one-time legacy backfill turned that into a "General" 1st Year
+    // assignment. Drop that derived row for demo faculty once the demo class exists.
+    db.prepare(`
+      DELETE FROM faculty_assignments
+      WHERE faculty_id = ? AND subject = 'General' AND branch = '' AND year = 1 AND lower(section) = 'cs-301'
+    `).run(faculty.id);
     facultyRows.push(faculty);
   }
   const examFaculty = facultyRows[0];
