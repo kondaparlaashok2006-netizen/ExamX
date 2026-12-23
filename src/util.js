@@ -74,6 +74,20 @@ export function reqDate(value, field, label) {
   return ms;
 }
 
+/** Normalise a short code such as a branch name or section letter: trimmed and upper-case. */
+export function normCode(value) {
+  return typeof value === 'string' ? value.trim().toUpperCase() : '';
+}
+
+/** B.Tech year: 1 (1st), 2 (2nd), 3 (3rd) or 4 (4th). */
+export function reqYear(value, field = 'year', label = 'Year') {
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  if (!Number.isInteger(n) || n < 1 || n > 4) {
+    throw bad(`${label} must be a B.Tech year: 1, 2, 3 or 4.`, field);
+  }
+  return n;
+}
+
 export function bodyOf(ctx) {
   return ctx.body && typeof ctx.body === 'object' && !Array.isArray(ctx.body) ? ctx.body : {};
 }

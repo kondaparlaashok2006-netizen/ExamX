@@ -1,17 +1,22 @@
-import { requireRole, revokeUserSessions } from '../auth.js';
+import { classLabel, facultyTeaches, facultyTeachesClass, requireRole, revokeUserSessions } from '../auth.js';
 import { hashPassword } from '../crypto.js';
-import { examQuestions, publicExam, publicSubmission, submissionViolations } from '../exams.js';
+import { examQuestions, examQuestionsWithKeys, publicExam, publicSubmission, submissionViolations } from '../exams.js';
 import { json } from '../http.js';
 import {
-  bodyOf, HttpError, iso, reqDate, reqEmail, reqInt, reqPassword, reqString, toId, tx,
+  bodyOf, HttpError, iso, normCode, reqDate, reqEmail, reqInt, reqPassword, reqString, reqYear, toId, tx,
 } from '../util.js';
 import { ensureEmailAvailable } from '../users.js';
 
 const ROLL_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const SECTION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-function ownStudent(db, facultyId, studentId) {
-  const row = db.prepare('SELECT * FROM students WHERE id = ? AND faculty_id = ?').get(studentId, facultyId);
-  if (!row) throw new HttpError(404, 'NOT_FOUND', 'Student not found.');
+/** A student belongs to a shared class (branch + year + section). Any faculty
+ *  member teaching that class may view and manage the student — never duplicated. */
+function ownStudent(db, faculty, studentId) {
+  const row = db.prepare('SELECT * FROM students WHERE id = ?').get(studentId);
+  if (!row || !facultyTeachesClass(db, faculty.id, row.branch, row.year, row.section)) {
+    throw new HttpError(404, 'NOT_FOUND', 'Student not found.');
+  }
   return row;
 }
 
@@ -30,10 +35,14 @@ function ownSubmission(db, facultyId, submissionId) {
   return row;
 }
 
-function parseExamInput(body, nowMs) {
+function parseExamInput(body, nowMs, branch) {
   const title = reqString(body.title, 'title', 'Title', { max: 120 });
   const subject = reqString(body.subject, 'subject', 'Subject', { max: 80 });
-  const class_section = reqString(body.class_section, 'class_section', 'Class / section', { max: 60 });
+  const year = reqYear(body.year, 'year', 'Year');
+  const section = normCode(reqString(body.section, 'section', 'Section', { max: 20 }));
+  if (!SECTION_RE.test(section)) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Section may only contain letters, digits, dots, dashes or underscores.', { field: 'section' });
+  }
   const startMs = reqDate(body.start_at, 'start_at', 'Start time');
   const endMs = reqDate(body.end_at, 'end_at', 'End time');
   if (endMs <= startMs) {
@@ -57,11 +66,20 @@ function parseExamInput(body, nowMs) {
   const questions = rawQuestions.map((q, i) => {
     const question_text = reqString(q && q.question_text, 'questions', `Question ${i + 1} text`, { max: 5000 });
     const max_marks = reqInt(q ? q.max_marks : undefined, 'questions', `Question ${i + 1} max marks`, { min: 1, max: 1000 });
-    return { question_text, max_marks };
+    let model_answer = null;
+    if (q && q.model_answer !== undefined && q.model_answer !== null) {
+      if (typeof q.model_answer !== 'string') throw new HttpError(400, 'VALIDATION_ERROR', `Question ${i + 1} model answer must be text.`, { field: 'questions' });
+      const trimmed = q.model_answer.trim();
+      if (trimmed.length > 20000) throw new HttpError(400, 'VALIDATION_ERROR', `Question ${i + 1} model answer is too long (20,000 characters max).`, { field: 'questions' });
+      model_answer = trimmed || null;
+    }
+    const requires_diagram = !!(q && q.requires_diagram);
+    return { question_text, max_marks, requires_diagram, model_answer };
   });
 
   return {
-    title, subject, class_section,
+    title, subject, branch, year, section,
+    class_section: classLabel(branch, year, section),
     start_at: iso(startMs), end_at: iso(endMs),
     duration_minutes, violation_threshold, questions,
   };
@@ -70,20 +88,25 @@ function parseExamInput(body, nowMs) {
 function publicStudent(row) {
   return {
     id: row.id, name: row.name, roll_number: row.roll_number, email: row.email,
+    branch: row.branch || '', year: row.year, section: row.section || '',
     class_section: row.class_section, is_active: !!row.is_active, created_at: row.created_at,
   };
+}
+
+function assignmentOut(a) {
+  return { id: a.id, branch: a.branch, year: a.year, section: a.section, subject: a.subject, class_section: classLabel(a.branch, a.year, a.section) };
 }
 
 /** Full faculty-facing view of one exam: questions, submissions with grading progress, release readiness. */
 export function examDetail(db, examId) {
   const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(examId);
-  const questions = examQuestions(db, examId);
+  const questions = examQuestionsWithKeys(db, examId);
   const qCount = questions.length;
 
   const rows = db.prepare(`
     SELECT s.id, s.student_id, s.status, s.started_at, s.deadline_at, s.submitted_at,
            s.auto_submitted, s.auto_submit_reason, s.violation_count,
-           st.name AS student_name, st.roll_number, st.email AS student_email,
+           st.name AS student_name, st.roll_number, st.email AS student_email, st.class_section AS student_class,
            (SELECT COUNT(*) FROM submission_answers a WHERE a.submission_id = s.id AND a.marks_awarded IS NOT NULL) AS graded_count,
            (SELECT COALESCE(SUM(a.marks_awarded), 0) FROM submission_answers a WHERE a.submission_id = s.id) AS total_awarded
     FROM exam_submissions s
@@ -95,7 +118,7 @@ export function examDetail(db, examId) {
   const submissions = rows.map((s) => ({
     id: s.id,
     student_id: s.student_id,
-    student: { id: s.student_id, name: s.student_name, roll_number: s.roll_number, email: s.student_email },
+    student: { id: s.student_id, name: s.student_name, roll_number: s.roll_number, email: s.student_email, class_section: s.student_class },
     status: s.status,
     started_at: s.started_at,
     deadline_at: s.deadline_at,
@@ -151,8 +174,8 @@ export function examDetail(db, examId) {
 
 function submissionDetail(db, sub) {
   const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(sub.exam_id);
-  const student = db.prepare('SELECT id, name, roll_number, email, class_section FROM students WHERE id = ?').get(sub.student_id);
-  const questions = examQuestions(db, exam.id);
+  const student = db.prepare('SELECT id, name, roll_number, email, branch, year, section, class_section FROM students WHERE id = ?').get(sub.student_id);
+  const questions = examQuestionsWithKeys(db, exam.id);
   const answerRows = db.prepare('SELECT * FROM submission_answers WHERE submission_id = ?').all(sub.id);
   const answerMap = new Map(answerRows.map((a) => [a.question_id, a]));
   const answers = questions.map((q) => {
@@ -162,6 +185,8 @@ function submissionDetail(db, sub) {
       answer_text: a ? a.answer_text : '',
       marks_awarded: a ? a.marks_awarded : null,
       faculty_comment: a ? a.faculty_comment : null,
+      diagram_image: a ? (a.diagram_image || null) : null,
+      diagram_saved_at: a ? (a.diagram_saved_at || null) : null,
     };
   });
   return {
@@ -169,7 +194,8 @@ function submissionDetail(db, sub) {
       ...publicSubmission(sub),
       student: { ...student },
       exam: {
-        id: exam.id, title: exam.title, subject: exam.subject, class_section: exam.class_section,
+        id: exam.id, title: exam.title, subject: exam.subject, branch: exam.branch || '',
+        year: exam.year, section: exam.section || '', class_section: exam.class_section,
         status: exam.status, violation_threshold: exam.violation_threshold,
         results_released_at: exam.results_released_at || null,
       },
@@ -184,13 +210,64 @@ function submissionDetail(db, sub) {
 export function registerFacultyRoutes(router, { db, now }) {
   const staff = requireRole('faculty');
 
+  /* ----------------------------------------------------- teaching assignments */
+
+  const listAssignments = (facultyId) => db.prepare(`
+    SELECT id, branch, year, section, subject FROM faculty_assignments
+    WHERE faculty_id = ? ORDER BY year, section, subject, id
+  `).all(facultyId).map(assignmentOut);
+
+  router.get('/api/faculty/assignments', staff, (ctx) => {
+    return json(ctx.res, 200, { branch: ctx.user.branch || '', assignments: listAssignments(ctx.user.id) });
+  });
+
+  /** Add a teaching assignment: subject + year + section (the faculty member's branch is fixed). */
+  router.post('/api/faculty/assignments', staff, (ctx) => {
+    const body = bodyOf(ctx);
+    const subject = reqString(body.subject, 'subject', 'Subject', { max: 80 });
+    const year = reqYear(body.year, 'year', 'Year');
+    const section = normCode(reqString(body.section, 'section', 'Section', { max: 20 }));
+    if (!SECTION_RE.test(section)) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'Section may only contain letters, digits, dots, dashes or underscores.', { field: 'section' });
+    }
+    const branch = ctx.user.branch || '';
+    const dup = db.prepare(`
+      SELECT id FROM faculty_assignments
+      WHERE faculty_id = ? AND lower(branch) = lower(?) AND year = ? AND lower(section) = lower(?) AND lower(subject) = lower(?)
+    `).get(ctx.user.id, branch, year, section, subject);
+    if (dup) throw new HttpError(409, 'ASSIGNMENT_EXISTS', 'You already teach this subject to this year/section.');
+    const ts = iso(now());
+    const res = db.prepare(`
+      INSERT INTO faculty_assignments (faculty_id, branch, year, section, subject, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(ctx.user.id, branch, year, section, subject, ts);
+    const row = assignmentOut({ id: Number(res.lastInsertRowid), branch, year, section, subject });
+    return json(ctx.res, 201, { assignment: row, assignments: listAssignments(ctx.user.id) });
+  });
+
+  router.delete('/api/faculty/assignments/:id', staff, (ctx) => {
+    const id = toId(ctx.params.id);
+    const row = db.prepare('SELECT * FROM faculty_assignments WHERE id = ? AND faculty_id = ?').get(id, ctx.user.id);
+    if (!row) throw new HttpError(404, 'NOT_FOUND', 'Class assignment not found.');
+    db.prepare('DELETE FROM faculty_assignments WHERE id = ?').run(id);
+    return json(ctx.res, 200, { ok: true, assignments: listAssignments(ctx.user.id) });
+  });
+
   router.get('/api/faculty/dashboard', staff, (ctx) => {
     const fid = ctx.user.id;
+
+    // Shared class roster: every student in a class (branch + year + section)
+    // this faculty member teaches — regardless of who added the student.
     const students = db.prepare(`
-      SELECT s.id, s.name, s.roll_number, s.email, s.class_section, s.is_active, s.created_at,
+      SELECT s.id, s.name, s.roll_number, s.email, s.branch, s.year, s.section, s.class_section, s.is_active, s.created_at,
              (SELECT COUNT(*) FROM exam_submissions sub WHERE sub.student_id = s.id) AS attempt_count
-      FROM students s WHERE s.faculty_id = ?
-      ORDER BY LOWER(s.class_section), LOWER(s.roll_number)
+      FROM students s
+      WHERE EXISTS (
+        SELECT 1 FROM faculty_assignments a
+        WHERE a.faculty_id = ? AND lower(a.branch) = lower(s.branch)
+          AND a.year = s.year AND lower(a.section) = lower(s.section)
+      )
+      ORDER BY s.year, LOWER(s.section), LOWER(s.roll_number)
     `).all(fid);
 
     const examRows = db.prepare('SELECT * FROM exams WHERE faculty_id = ? ORDER BY created_at DESC, id DESC').all(fid);
@@ -231,6 +308,7 @@ export function registerFacultyRoutes(router, { db, now }) {
         AND EXISTS (SELECT 1 FROM submission_answers a WHERE a.submission_id = s.id AND a.marks_awarded IS NULL)
     `).get(fid).c;
 
+    const assignments = listAssignments(fid);
     const stats = {
       student_count: students.length,
       active_student_count: students.filter((s) => s.is_active).length,
@@ -239,11 +317,14 @@ export function registerFacultyRoutes(router, { db, now }) {
       draft_count: exams.filter((e) => e.status === 'draft').length,
       pending_grading: pendingGrading,
       released_count: exams.filter((e) => e.results_released).length,
+      class_count: new Set(assignments.map((a) => `${a.year}|${a.section}`)).size,
       sections: [...new Set(students.map((s) => s.class_section))].sort((a, b) => a.localeCompare(b)),
     };
 
     return json(ctx.res, 200, {
+      branch: ctx.user.branch || '',
       stats,
+      assignments,
       students: students.map((s) => ({ ...publicStudent(s), attempt_count: s.attempt_count })),
       exams,
       server_now: ctx.now,
@@ -260,34 +341,55 @@ export function registerFacultyRoutes(router, { db, now }) {
       throw new HttpError(400, 'VALIDATION_ERROR', 'Roll number may only contain letters, digits, dots, dashes, underscores or slashes.', { field: 'roll_number' });
     }
     const email = reqEmail(body.email, 'email', 'Student email');
-    const class_section = reqString(body.class_section, 'class_section', 'Class / section', { max: 60 });
+    const year = reqYear(body.year, 'year', 'Year');
+    const section = normCode(reqString(body.section, 'section', 'Section', { max: 20 }));
+    if (!SECTION_RE.test(section)) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'Section may only contain letters, digits, dots, dashes or underscores.', { field: 'section' });
+    }
     // The faculty member chooses the student's password and keeps it: the
     // student signs in with it straight away. Only a salted hash is stored, and
     // the password is never returned by the API.
     const password = reqPassword(body.password, 'password', 'Password');
+
+    const branch = ctx.user.branch || '';
+    if (body.branch !== undefined && body.branch !== null && String(body.branch).trim() !== ''
+      && normCode(body.branch) !== branch) {
+      throw new HttpError(400, 'VALIDATION_ERROR', `You can only add students to the ${branch || 'General'} branch.`, { field: 'branch' });
+    }
+    // Students belong to the shared class roster of a year/section the faculty
+    // member teaches — added once, visible to every faculty member of that class.
+    if (!facultyTeachesClass(db, ctx.user.id, branch, year, section)) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'You can only add students to a year/section you teach. Add the class under Classes first.', { field: 'section' });
+    }
     ensureEmailAvailable(db, email);
 
-    const dup = db.prepare('SELECT id FROM students WHERE faculty_id = ? AND roll_number = ?').get(ctx.user.id, roll_number);
-    if (dup) throw new HttpError(409, 'ROLL_TAKEN', 'A student with this roll number already exists in your class list.', { field: 'roll_number' });
+    const dup = db.prepare(`
+      SELECT id FROM students
+      WHERE lower(branch) = lower(?) AND year = ? AND lower(section) = lower(?) AND lower(roll_number) = lower(?)
+    `).get(branch, year, section, roll_number);
+    if (dup) throw new HttpError(409, 'ROLL_TAKEN', 'A student with this roll number already exists in this class.', { field: 'roll_number' });
 
     const ts = iso(now());
     const res = db.prepare(`
-      INSERT INTO students (faculty_id, name, roll_number, email, password_hash, password_set_at, class_section, is_active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(ctx.user.id, name, roll_number, email, hashPassword(password), ts, class_section, ts, ts);
+      INSERT INTO students (faculty_id, name, roll_number, email, password_hash, password_set_at,
+                            branch, year, section, class_section, is_active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(ctx.user.id, name, roll_number, email, hashPassword(password), ts,
+      branch, year, section, classLabel(branch, year, section), ts, ts);
 
     const row = db.prepare('SELECT * FROM students WHERE id = ?').get(Number(res.lastInsertRowid));
     return json(ctx.res, 201, { student: publicStudent(row) });
   });
 
   /**
-   * Change a student's password (the faculty member keeps the password and can
-   * replace it whenever needed). The old password stops working immediately and
-   * the student's open sessions are signed out.
+   * Change a student's password (the faculty members teaching the student's
+   * class keep the password and can replace it whenever needed). The old
+   * password stops working immediately and the student's open sessions are
+   * signed out.
    */
   router.put('/api/faculty/students/:id/password', staff, (ctx) => {
     const id = toId(ctx.params.id);
-    ownStudent(db, ctx.user.id, id);
+    ownStudent(db, ctx.user, id);
     const body = bodyOf(ctx);
     const password = reqPassword(body.password, 'password', 'Password');
     const ts = iso(now());
@@ -300,37 +402,57 @@ export function registerFacultyRoutes(router, { db, now }) {
 
   router.patch('/api/faculty/students/:id', staff, (ctx) => {
     const id = toId(ctx.params.id);
-    const row = ownStudent(db, ctx.user.id, id);
+    const row = ownStudent(db, ctx.user, id);
     const body = bodyOf(ctx);
-    const next = {
-      name: body.name !== undefined ? reqString(body.name, 'name', 'Student name', { max: 80 }) : row.name,
-      class_section: body.class_section !== undefined ? reqString(body.class_section, 'class_section', 'Class / section', { max: 60 }) : row.class_section,
-      is_active: body.is_active !== undefined ? (typeof body.is_active === 'boolean' ? (body.is_active ? 1 : 0) : null) : row.is_active,
-    };
-    if (next.is_active === null) throw new HttpError(400, 'VALIDATION_ERROR', 'is_active must be true or false.', { field: 'is_active' });
+    const name = body.name !== undefined ? reqString(body.name, 'name', 'Student name', { max: 80 }) : row.name;
+    const nextYear = body.year !== undefined ? reqYear(body.year, 'year', 'Year') : row.year;
+    const nextSection = body.section !== undefined ? normCode(reqString(body.section, 'section', 'Section', { max: 20 })) : (row.section || '');
+    const nextActive = body.is_active !== undefined ? (typeof body.is_active === 'boolean' ? (body.is_active ? 1 : 0) : null) : row.is_active;
+    if (nextActive === null) throw new HttpError(400, 'VALIDATION_ERROR', 'is_active must be true or false.', { field: 'is_active' });
 
-    db.prepare('UPDATE students SET name = ?, class_section = ?, is_active = ?, updated_at = ? WHERE id = ?')
-      .run(next.name, next.class_section, next.is_active, iso(now()), id);
-    if (!next.is_active) revokeUserSessions(db, 'student', id);
+    if (nextYear !== row.year || nextSection !== (row.section || '')) {
+      if (!facultyTeachesClass(db, ctx.user.id, row.branch, nextYear, nextSection)) {
+        throw new HttpError(400, 'VALIDATION_ERROR', 'You can only move a student to a year/section you teach.', { field: 'section' });
+      }
+      const dup = db.prepare(`
+        SELECT id FROM students
+        WHERE lower(branch) = lower(?) AND year = ? AND lower(section) = lower(?) AND lower(roll_number) = lower(?) AND id <> ?
+      `).get(row.branch || '', nextYear, nextSection, row.roll_number, id);
+      if (dup) throw new HttpError(409, 'ROLL_TAKEN', 'A student with this roll number already exists in that class.', { field: 'roll_number' });
+    }
+
+    db.prepare('UPDATE students SET name = ?, year = ?, section = ?, class_section = ?, is_active = ?, updated_at = ? WHERE id = ?')
+      .run(name, nextYear, nextSection, classLabel(row.branch || '', nextYear, nextSection), nextActive, iso(now()), id);
+    if (!nextActive) revokeUserSessions(db, 'student', id);
 
     const fresh = db.prepare('SELECT * FROM students WHERE id = ?').get(id);
     return json(ctx.res, 200, { student: publicStudent(fresh) });
   });
 
-
   // ------------------------------------------------------------------- exams
 
+  function assertTeachesExam(faculty, input) {
+    if (!facultyTeaches(db, faculty.id, input.branch, input.year, input.section, input.subject)) {
+      throw new HttpError(400, 'VALIDATION_ERROR',
+        'You can only create exams for a subject you teach to that year/section. Add it under Classes first.',
+        { field: 'subject' });
+    }
+  }
+
   router.post('/api/faculty/exams', staff, (ctx) => {
-    const input = parseExamInput(bodyOf(ctx), now());
+    const input = parseExamInput(bodyOf(ctx), now(), ctx.user.branch || '');
+    assertTeachesExam(ctx.user, input);
     const ts = iso(now());
     const examId = tx(db, () => {
       const res = db.prepare(`
-        INSERT INTO exams (faculty_id, title, subject, class_section, start_at, end_at, duration_minutes, violation_threshold, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
-      `).run(ctx.user.id, input.title, input.subject, input.class_section, input.start_at, input.end_at, input.duration_minutes, input.violation_threshold, ts, ts);
+        INSERT INTO exams (faculty_id, title, subject, branch, year, section, class_section,
+                           start_at, end_at, duration_minutes, violation_threshold, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
+      `).run(ctx.user.id, input.title, input.subject, input.branch, input.year, input.section, input.class_section,
+        input.start_at, input.end_at, input.duration_minutes, input.violation_threshold, ts, ts);
       const id = Number(res.lastInsertRowid);
-      const ins = db.prepare('INSERT INTO exam_questions (exam_id, position, question_text, max_marks) VALUES (?, ?, ?, ?)');
-      input.questions.forEach((q, i) => ins.run(id, i + 1, q.question_text, q.max_marks));
+      const ins = db.prepare('INSERT INTO exam_questions (exam_id, position, question_text, max_marks, requires_diagram, model_answer) VALUES (?, ?, ?, ?, ?, ?)');
+      input.questions.forEach((q, i) => ins.run(id, i + 1, q.question_text, q.max_marks, q.requires_diagram ? 1 : 0, q.model_answer));
       return id;
     });
     return json(ctx.res, 201, examDetail(db, examId));
@@ -342,16 +464,19 @@ export function registerFacultyRoutes(router, { db, now }) {
     if (exam.status !== 'draft') {
       throw new HttpError(409, 'EXAM_LOCKED', 'Only draft exams can be edited. This exam has already been published.');
     }
-    const input = parseExamInput(bodyOf(ctx), now());
+    const input = parseExamInput(bodyOf(ctx), now(), ctx.user.branch || '');
+    assertTeachesExam(ctx.user, input);
     const ts = iso(now());
     tx(db, () => {
       db.prepare(`
-        UPDATE exams SET title = ?, subject = ?, class_section = ?, start_at = ?, end_at = ?, duration_minutes = ?, violation_threshold = ?, updated_at = ?
+        UPDATE exams SET title = ?, subject = ?, branch = ?, year = ?, section = ?, class_section = ?,
+          start_at = ?, end_at = ?, duration_minutes = ?, violation_threshold = ?, updated_at = ?
         WHERE id = ?
-      `).run(input.title, input.subject, input.class_section, input.start_at, input.end_at, input.duration_minutes, input.violation_threshold, ts, id);
+      `).run(input.title, input.subject, input.branch, input.year, input.section, input.class_section,
+        input.start_at, input.end_at, input.duration_minutes, input.violation_threshold, ts, id);
       db.prepare('DELETE FROM exam_questions WHERE exam_id = ?').run(id);
-      const ins = db.prepare('INSERT INTO exam_questions (exam_id, position, question_text, max_marks) VALUES (?, ?, ?, ?)');
-      input.questions.forEach((q, i) => ins.run(id, i + 1, q.question_text, q.max_marks));
+      const ins = db.prepare('INSERT INTO exam_questions (exam_id, position, question_text, max_marks, requires_diagram, model_answer) VALUES (?, ?, ?, ?, ?, ?)');
+      input.questions.forEach((q, i) => ins.run(id, i + 1, q.question_text, q.max_marks, q.requires_diagram ? 1 : 0, q.model_answer));
     });
     return json(ctx.res, 200, examDetail(db, id));
   });
@@ -362,6 +487,32 @@ export function registerFacultyRoutes(router, { db, now }) {
     return json(ctx.res, 200, { ...examDetail(db, id), server_now: ctx.now });
   });
 
+  /**
+   * Save the model / correct answer for one question of the faculty member's
+   * exam. Used by the grading assistant (and editable any time before results
+   * are released).
+   */
+  router.put('/api/faculty/exams/:id/questions/:qid/model-answer', staff, (ctx) => {
+    const id = toId(ctx.params.id);
+    const qid = toId(ctx.params.qid);
+    const exam = ownExam(db, ctx.user.id, id);
+    if (exam.results_released_at) {
+      throw new HttpError(409, 'RESULTS_RELEASED', 'Results for this exam have been released, so grading is locked.');
+    }
+    const q = db.prepare('SELECT * FROM exam_questions WHERE id = ? AND exam_id = ?').get(qid, id);
+    if (!q) throw new HttpError(404, 'NOT_FOUND', 'Question not found.');
+    const body = bodyOf(ctx);
+    let model_answer = null;
+    if (body.model_answer !== undefined && body.model_answer !== null) {
+      if (typeof body.model_answer !== 'string') throw new HttpError(400, 'VALIDATION_ERROR', 'The model answer must be text.', { field: 'model_answer' });
+      const trimmed = body.model_answer.trim();
+      if (trimmed.length > 20000) throw new HttpError(400, 'VALIDATION_ERROR', 'The model answer is too long (20,000 characters max).', { field: 'model_answer' });
+      model_answer = trimmed || null;
+    }
+    db.prepare('UPDATE exam_questions SET model_answer = ? WHERE id = ?').run(model_answer, qid);
+    return json(ctx.res, 200, { ok: true, question_id: qid, model_answer });
+  });
+
   router.post('/api/faculty/exams/:id/publish', staff, (ctx) => {
     const id = toId(ctx.params.id);
     const exam = ownExam(db, ctx.user.id, id);
@@ -369,9 +520,6 @@ export function registerFacultyRoutes(router, { db, now }) {
     const nowMs = now();
     if (Date.parse(exam.end_at) <= nowMs) {
       throw new HttpError(400, 'EXAM_WINDOW_PASSED', 'The exam window has already ended. Edit the schedule before publishing.', { field: 'end_at' });
-    }
-    if (Date.parse(exam.start_at) < nowMs) {
-      // Publishing an exam whose start time has passed makes it open immediately; allowed, just refresh start? Keep original start.
     }
     const qc = db.prepare('SELECT COUNT(*) AS c FROM exam_questions WHERE exam_id = ?').get(id).c;
     if (qc < 1) throw new HttpError(400, 'VALIDATION_ERROR', 'Add at least one essay question before publishing.');

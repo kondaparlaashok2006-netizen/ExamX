@@ -62,23 +62,51 @@ export function authenticate(db, req, nowMs) {
 /** Public profile for a user id within a role, or null if missing/inactive. */
 export function getUser(db, role, id) {
   if (role === 'admin') {
-    const r = db.prepare('SELECT id, name, username, email, college FROM admins WHERE id = ?').get(id);
-    return r ? { id: r.id, role: 'admin', name: r.name, username: r.username, email: r.email || '', college: r.college || '' } : null;
+    const r = db.prepare('SELECT id, name, username, email, college, branch FROM admins WHERE id = ?').get(id);
+    return r ? { id: r.id, role: 'admin', name: r.name, username: r.username, email: r.email || '', college: r.college || '', branch: r.branch || '' } : null;
   }
   if (role === 'faculty') {
-    const r = db.prepare('SELECT id, name, email, is_active FROM faculty WHERE id = ?').get(id);
+    const r = db.prepare('SELECT id, name, email, branch, is_active FROM faculty WHERE id = ?').get(id);
     if (!r || !r.is_active) return null;
-    return { id: r.id, role: 'faculty', name: r.name, email: r.email };
+    return { id: r.id, role: 'faculty', name: r.name, email: r.email, branch: r.branch || '' };
   }
   if (role === 'student') {
-    const r = db.prepare('SELECT id, faculty_id, name, email, roll_number, class_section, is_active FROM students WHERE id = ?').get(id);
+    const r = db.prepare('SELECT id, faculty_id, name, email, roll_number, branch, year, section, class_section, is_active FROM students WHERE id = ?').get(id);
     if (!r || !r.is_active) return null;
     return {
       id: r.id, role: 'student', name: r.name, email: r.email,
-      roll_number: r.roll_number, class_section: r.class_section, faculty_id: r.faculty_id,
+      roll_number: r.roll_number, class_section: r.class_section,
+      branch: r.branch || '', year: r.year, section: r.section || '', faculty_id: r.faculty_id,
     };
   }
   return null;
+}
+
+/**
+ * The class a student belongs to (branch + year + section). A student is in the
+ * shared class roster — every faculty member who teaches this class sees them.
+ */
+export function classLabel(branch, year, section) {
+  const yearLabel = { 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' }[Number(year)] || (year ? `Year ${year}` : 'Year —');
+  return [branch || 'General', yearLabel, section || '—'].join(' · ');
+}
+
+/** True when the faculty member teaches the given branch/year/section class (any subject). */
+export function facultyTeachesClass(db, facultyId, branch, year, section) {
+  return !!db.prepare(`
+    SELECT 1 AS x FROM faculty_assignments
+    WHERE faculty_id = ? AND lower(branch) = lower(?) AND year = ? AND lower(section) = lower(?)
+    LIMIT 1
+  `).get(facultyId, branch || '', Number(year), section || '');
+}
+
+/** True when the faculty member teaches the given subject to the given class. */
+export function facultyTeaches(db, facultyId, branch, year, section, subject) {
+  return !!db.prepare(`
+    SELECT 1 AS x FROM faculty_assignments
+    WHERE faculty_id = ? AND lower(branch) = lower(?) AND year = ? AND lower(section) = lower(?) AND lower(subject) = lower(?)
+    LIMIT 1
+  `).get(facultyId, branch || '', Number(year), section || '', subject || '');
 }
 
 /** Route guard: requires an authenticated user of the given role. */

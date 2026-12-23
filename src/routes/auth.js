@@ -41,15 +41,16 @@ function identifierOf(body) {
 
 function profileOf(role, user) {
   if (role === 'admin') {
-    return { id: user.id, role, name: user.name, username: user.username, email: user.email || '', college: user.college || '' };
+    return { id: user.id, role, name: user.name, username: user.username, email: user.email || '', college: user.college || '', branch: user.branch || '' };
   }
   if (role === 'student') {
     return {
       id: user.id, role, name: user.name, email: user.email,
-      roll_number: user.roll_number, class_section: user.class_section, faculty_id: user.faculty_id,
+      roll_number: user.roll_number, class_section: user.class_section,
+      branch: user.branch || '', year: user.year, section: user.section || '', faculty_id: user.faculty_id,
     };
   }
-  return { id: user.id, role, name: user.name, email: user.email };
+  return { id: user.id, role, name: user.name, email: user.email, branch: user.branch || '' };
 }
 
 export function registerAuthRoutes(router, { db, now }) {

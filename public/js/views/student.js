@@ -166,6 +166,13 @@ export async function studentResultView(root, ctx) {
         <div class="answer-q">${esc(q.question_text)}</div>
         <div class="answer-label">Your answer</div>
         <div class="answer-text ${hasAnswer ? '' : 'answer-empty'}">${hasAnswer ? esc(q.answer_text) : 'You did not write an answer for this question.'}</div>
+        ${q.diagram_image ? `
+          <div class="answer-diagram-wrap">
+            <div class="answer-label">Your diagram photo</div>
+            <a href="${esc(q.diagram_image)}" target="_blank" rel="noopener" class="answer-diagram-link" title="Open your diagram photo full size">
+              <img class="answer-diagram" src="${esc(q.diagram_image)}" alt="Diagram photo you captured for question ${q.position}">
+            </a>
+          </div>` : ''}
         ${q.faculty_comment ? `
           <div class="comment-block">
             <div class="comment-label">${icon('edit', 14)} Faculty comment</div>

@@ -48,6 +48,9 @@ const ICONS = {
   'message-circle': '<path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.3 8.9 8.9 0 0 1-3.8-.8L3 21l1.5-4.7A8.1 8.1 0 0 1 3.5 11.5 8.4 8.4 0 0 1 12 3.2a8.4 8.4 0 0 1 9 8.3z"/>',
   leaf: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+  camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  maximize: '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
+  layers: '<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>',
 };
 
 export function icon(name, size = 18) {
@@ -181,6 +184,7 @@ export function violationLabel(type) {
     case 'tab_switch': return 'Tab switch';
     case 'window_blur': return 'App / window switch';
     case 'paste_attempt': return 'Paste attempt';
+    case 'fullscreen_exit': return 'Fullscreen exit';
     default: return type;
   }
 }
@@ -188,6 +192,7 @@ export function violationLabel(type) {
 export function violationIcon(type) {
   if (type === 'tab_switch') return 'monitor';
   if (type === 'window_blur') return 'eye-off';
+  if (type === 'fullscreen_exit') return 'maximize';
   return 'clipboard';
 }
 
@@ -318,6 +323,7 @@ const NAV = {
   ],
   faculty: [
     { key: 'exams', href: '/faculty', label: 'Exams', icon: 'file' },
+    { key: 'classes', href: '/faculty/classes', label: 'Classes', icon: 'layers' },
     { key: 'students', href: '/faculty/students', label: 'Students', icon: 'users' },
   ],
   student: [
@@ -338,8 +344,10 @@ export function shell({ role, active = '', eyebrow = '', title = '', subtitle = 
   setRole(role);
   const u = state.user || { name: '?', email: '' };
   const userSub = u.role === 'admin'
-    ? [u.username ? `@${u.username}` : '', u.college || ''].filter(Boolean).join(' · ')
-    : (u.email || '');
+    ? [u.username ? `@${u.username}` : '', u.branch ? `${u.branch} branch` : '', u.college || ''].filter(Boolean).join(' · ')
+    : u.role === 'faculty'
+      ? [u.email || '', u.branch ? `${u.branch} branch` : ''].filter(Boolean).join(' · ')
+      : [u.email || '', u.class_section || ''].filter(Boolean).join(' · ');
   document.title = `${title ? `${title} · ` : ''}ExamX ${ROLE_LABEL[role] || ''}`.trim();
   const nav = (NAV[role] || []).map((item) => `
     <a class="nav-item ${item.key === active ? 'active' : ''}" href="${item.href}" data-link>

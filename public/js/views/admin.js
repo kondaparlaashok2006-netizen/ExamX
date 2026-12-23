@@ -4,12 +4,18 @@ import {
   initials, loadingBlock, openModal, shell, statCard, toast,
 } from '../ui.js';
 
+function assignmentsCell(f) {
+  const list = f.assignments || [];
+  if (!list.length) return '<span class="cell-sub">No classes yet</span>';
+  return list.map((a) => `<span class="chip chip-accent" title="${esc(a.subject)}">${esc(a.subject)} · ${esc(a.class_section)}</span>`).join(' ');
+}
+
 function facultyTable(faculty) {
   if (!faculty.length) {
     return emptyBlock({
       iconName: 'users',
       title: 'No faculty accounts yet',
-      text: 'Create a faculty account so your faculty can start enrolling students and creating exams.',
+      text: 'Create a faculty account so your faculty can start taking classes, enrolling students and creating exams.',
     });
   }
   const rows = faculty.map((f) => `
@@ -20,10 +26,11 @@ function facultyTable(faculty) {
           <div><div class="cell-strong">${esc(f.name)}</div><div class="cell-sub">${esc(f.email)}</div></div>
         </div>
       </td>
+      <td><span class="chip chip-accent">${esc(f.branch || '—')}</span></td>
+      <td>${assignmentsCell(f)}</td>
       <td>${f.is_active ? '<span class="chip chip-live"><span class="pulse-dot"></span>Active</span>' : '<span class="chip chip-closed">Deactivated</span>'}</td>
       <td class="num">${f.student_count}</td>
       <td class="num">${f.exam_count}</td>
-      <td class="cell-sub">${fmtDate(f.created_at)}</td>
       <td class="cell-actions">
         ${f.is_active
     ? `<button type="button" class="btn btn-sm btn-danger-outline" data-faculty-off="${f.id}" data-name="${esc(f.name)}">Deactivate</button>`
@@ -33,10 +40,17 @@ function facultyTable(faculty) {
   return `
     <div class="table-wrap">
       <table class="table">
-        <thead><tr><th>Faculty member</th><th>Status</th><th class="num">Students</th><th class="num">Exams</th><th>Added</th><th></th></tr></thead>
+        <thead><tr><th>Faculty member</th><th>Branch</th><th>Classes taught</th><th>Status</th><th class="num">Students</th><th class="num">Exams</th><th></th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>`;
+}
+
+function adminEyebrow(admin) {
+  const parts = ['Administration'];
+  if (admin && admin.branch) parts.push(`${admin.branch} branch`);
+  if (admin && admin.college) parts.push(admin.college);
+  return parts.join(' · ');
 }
 
 export async function adminDashboardView(root, ctx) {
@@ -44,25 +58,26 @@ export async function adminDashboardView(root, ctx) {
 
   function paint() {
     const s = data.stats;
-    const college = (data.admin && data.admin.college) || '';
+    const admin = data.admin || {};
+    const branch = admin.branch || '';
     root.innerHTML = shell({
       role: 'admin',
       active: 'faculty',
-      eyebrow: college ? `Administration · ${college}` : 'Administration',
+      eyebrow: adminEyebrow(admin),
       title: 'Faculty accounts',
-      subtitle: 'Create faculty accounts for your college and control who can sign in. Deactivating a faculty member signs them out immediately.',
+      subtitle: `Create faculty accounts for your${branch ? ` ${branch}` : ''} branch and control who can sign in. Deactivating a faculty member signs them out immediately.`,
       actions: `<button type="button" class="btn btn-primary" id="new-faculty">${icon('plus', 16)} New faculty</button>`,
       content: `
         <div class="stat-grid stat-grid-3">
-          ${statCard({ iconName: 'users', label: 'Faculty accounts', value: s.faculty_total, hint: `${s.faculty_active} active` })}
-          ${statCard({ iconName: 'user', label: 'Students enrolled', value: s.students_total, hint: 'across all faculty' })}
+          ${statCard({ iconName: 'users', label: 'Faculty accounts', value: s.faculty_total, hint: `${s.faculty_active} active${branch ? ` · ${branch} branch` : ''}` })}
+          ${statCard({ iconName: 'user', label: 'Students enrolled', value: s.students_total, hint: 'in your classes' })}
           ${statCard({ iconName: 'file', label: 'Exams created', value: s.exams_total, hint: `${s.live_exams} live right now` })}
         </div>
         <section class="card mt-24">
           <div class="card-head">
             <div>
               <h2 class="card-title">All faculty</h2>
-              <p class="card-sub">Faculty create students and exams inside their own workspace; you keep read-only oversight${college ? ' — only for your college' : ''}.</p>
+              <p class="card-sub">Faculty add the subjects and year/sections they teach, share each class’s student roster, and create exams inside their own workspace; you keep read-only oversight${branch ? ` — only for the ${branch} branch` : ''}.</p>
             </div>
           </div>
           <div id="faculty-table">${facultyTable(data.faculty)}</div>
@@ -110,6 +125,8 @@ export async function adminDashboardView(root, ctx) {
   }
 
   function openCreateModal() {
+    const admin = data.admin || {};
+    const adminBranch = admin.branch || '';
     const modal = openModal({
       title: 'New faculty account',
       size: 'modal-md',
@@ -123,6 +140,14 @@ export async function adminDashboardView(root, ctx) {
             <label class="label" for="nf-email">Email address</label>
             <input class="input" id="nf-email" name="email" type="email" maxlength="254" placeholder="e.g. ada.rao@college.edu" autocomplete="off" required>
             <span class="hint">They’ll sign in with this email and choose their own password on their first sign-in.</span>
+          </div>
+          <div class="field">
+            <label class="label" for="nf-branch">Branch</label>
+            ${adminBranch
+    ? `<input class="input" id="nf-branch" name="branch" value="${esc(adminBranch)}" readonly>
+       <span class="hint">You manage the ${esc(adminBranch)} branch — faculty you create belong to it.</span>`
+    : `<input class="input" id="nf-branch" name="branch" maxlength="40" placeholder="e.g. CSE" autocomplete="off" required>
+       <span class="hint">Your administrator account is not tied to one branch, so choose the branch this faculty member belongs to (for example CSE or IT). A branch can belong to only one administrator.</span>`}
           </div>
         </form>`,
       onMount(ctl) {
@@ -138,16 +163,18 @@ export async function adminDashboardView(root, ctx) {
           if (createBtn.disabled) return;
           const name = ctl.el.querySelector('#nf-name').value.trim();
           const email = ctl.el.querySelector('#nf-email').value.trim();
+          const branch = adminBranch || ctl.el.querySelector('#nf-branch').value.trim().toUpperCase();
           if (!name || !email) { ctl.error('Enter the full name and email address.'); return; }
+          if (!branch) { ctl.error('Enter the branch this faculty member belongs to (for example CSE).'); return; }
           createBtn.disabled = true;
           createBtn.textContent = 'Creating…';
           ctl.error('');
           try {
-            await api('POST', '/api/admin/faculty', { name, email });
+            await api('POST', '/api/admin/faculty', { name, email, branch });
             modal.close();
             accountCreatedModal({
               title: 'Faculty account created',
-              intro: `<b>${esc(name)}</b> can now sign in at the Faculty workspace.`,
+              intro: `<b>${esc(name)}</b> can now sign in at the Faculty workspace. Branch: <b>${esc(branch)}</b>. They will add the subjects and year/sections they teach on their Classes page.`,
               email: email.trim().toLowerCase(),
               note: 'No password was set by you. The first time this faculty member signs in, the password they enter becomes their permanent password.',
             });
@@ -198,7 +225,7 @@ export async function adminOversightView(root, ctx) {
             <div class="avatar">${esc(initials(f.name))}</div>
             <div>
               <div class="cell-strong oversize">${esc(f.name)}</div>
-              <div class="cell-sub">${esc(f.email)}</div>
+              <div class="cell-sub">${esc(f.email)}${f.branch ? ` · ${esc(f.branch)} branch` : ''}</div>
             </div>
           </div>
           <div class="oversight-meta">
@@ -208,8 +235,10 @@ export async function adminOversightView(root, ctx) {
           </div>
         </div>
         <div class="oversight-classes">
-          <span class="oversight-label">Classes</span>
-          ${f.classes.length ? f.classes.map((c) => `<span class="chip chip-accent">${esc(c)}</span>`).join('') : '<span class="cell-sub">No classes yet</span>'}
+          <span class="oversight-label">Teaches</span>
+          ${(f.assignments && f.assignments.length)
+    ? f.assignments.map((a) => `<span class="chip chip-accent">${esc(a.subject)} · ${esc(a.class_section)}</span>`).join(' ')
+    : '<span class="cell-sub">No classes yet</span>'}
         </div>
         ${f.exams.length ? `
         <div class="table-wrap table-inset">
@@ -232,13 +261,14 @@ export async function adminOversightView(root, ctx) {
       </section>`).join('')
     : emptyBlock({ iconName: 'users', title: 'No faculty accounts yet', text: 'Once the administrator creates faculty accounts, their classes and exams will appear here.' });
 
-  const college = (data.admin && data.admin.college) || '';
+  const admin = data.admin || {};
+  const branch = admin.branch || '';
   root.innerHTML = shell({
     role: 'admin',
     active: 'oversight',
-    eyebrow: college ? `Administration · ${college}` : 'Administration',
+    eyebrow: adminEyebrow(admin),
     title: 'Oversight',
-    subtitle: `A high-level, read-only view of every faculty member’s classes and exams${college ? ' in your college' : ''}.`,
+    subtitle: `A high-level, read-only view of every faculty member’s classes and exams${branch ? ` in the ${branch} branch` : ''}.`,
     content: `
       <div class="notice notice-info">${icon('eye', 18)}<div><b>Read-only.</b> Oversight shows classes and exams at a glance — not student accounts, answers or grades.</div></div>
       <div class="oversight-list">${cards}</div>

@@ -16,7 +16,24 @@ export async function gradingView(root, ctx) {
   window.addEventListener('beforeunload', onBeforeUnload);
   ctx.onCleanup(() => window.removeEventListener('beforeunload', onBeforeUnload));
 
-  const answerFor = (qid) => detail.answers.find((a) => a.question_id === qid) || { question_id: qid, answer_text: '', marks_awarded: null, faculty_comment: null };
+  const answerFor = (qid) => detail.answers.find((a) => a.question_id === qid) || { question_id: qid, answer_text: '', marks_awarded: null, faculty_comment: null, diagram_image: null, diagram_saved_at: null };
+
+  function diagramBlock(q, ans) {
+    if (ans.diagram_image) {
+      return `
+        <div class="answer-diagram-wrap">
+          <div class="answer-label">Captured diagram photo${ans.diagram_saved_at ? ` · ${esc(fmtDateTime(ans.diagram_saved_at))}` : ''}</div>
+          <a href="${esc(ans.diagram_image)}" target="_blank" rel="noopener" class="answer-diagram-link" title="Open the diagram photo full size">
+            <img class="answer-diagram" src="${esc(ans.diagram_image)}" alt="Diagram photo captured by the student for question ${q.position}">
+          </a>
+          <div class="hint">Click the photo to open it full size in a new tab.</div>
+        </div>`;
+    }
+    if (q.requires_diagram) {
+      return `<div class="answer-diagram-missing">${icon('camera', 15)} This question requires a diagram photo — the student did not capture one.</div>`;
+    }
+    return '';
+  }
 
   function answerCard(q, ans, locked) {
     const hasAnswer = ans.answer_text && ans.answer_text.trim().length > 0;
@@ -25,11 +42,20 @@ export async function gradingView(root, ctx) {
       <article class="card answer-card" data-qid="${q.id}" data-max="${q.max_marks}">
         <header class="answer-head">
           <div class="answer-no"><span class="q-dot">${q.position}</span> Question ${q.position}</div>
-          <div class="answer-max">Max ${q.max_marks} mark${q.max_marks === 1 ? '' : 's'}</div>
+          <div class="answer-head-tags">
+            ${q.requires_diagram ? `<span class="chip chip-accent">${icon('camera', 12)} Diagram photo required</span>` : ''}
+            <div class="answer-max">Max ${q.max_marks} mark${q.max_marks === 1 ? '' : 's'}</div>
+          </div>
         </header>
         <div class="answer-q">${esc(q.question_text)}</div>
+        ${q.model_answer ? `
+        <details class="answer-model">
+          <summary>Model / correct answer (your reference — not shown to students)</summary>
+          <div class="answer-model-text">${esc(q.model_answer)}</div>
+        </details>` : ''}
         <div class="answer-label">Student’s answer</div>
         <div class="answer-text ${hasAnswer ? '' : 'answer-empty'}">${hasAnswer ? esc(ans.answer_text) : 'No answer was written for this question.'}</div>
+        ${diagramBlock(q, ans)}
         <div class="grade-grid">
           <div class="field grade-marks">
             <label class="label" for="marks-${q.id}">Marks awarded</label>
@@ -126,7 +152,7 @@ export async function gradingView(root, ctx) {
                 <span class="chip ${violations.length ? 'chip-danger' : 'chip-muted'}">${violations.length}</span>
               </div>
               ${violationList(violations)}
-              <p class="hint mt-12">Tab switches, app switches and paste attempts are logged in exam order. Reaching ${exam.violation_threshold} auto-submits the attempt.</p>
+              <p class="hint mt-12">Tab/app switches, fullscreen exits and paste attempts are logged in exam order. Reaching ${exam.violation_threshold} auto-submits the attempt.</p>
             </section>
 
             <section class="card card-pad">

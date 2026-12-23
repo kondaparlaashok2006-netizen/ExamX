@@ -7,7 +7,7 @@ import { adminDashboardView, adminOversightView } from './views/admin.js';
 import { examFormView } from './views/examForm.js';
 import { examRoomView } from './views/examRoom.js';
 import { facultyExamView } from './views/facultyExam.js';
-import { facultyExamsView, facultyStudentsView } from './views/faculty.js';
+import { facultyClassesView, facultyExamsView, facultyStudentsView } from './views/faculty.js';
 import { gradingView } from './views/grading.js';
 import { landingView, loginView } from './views/landing.js';
 import { studentDashboardView, studentResultView } from './views/student.js';
@@ -18,6 +18,7 @@ const routes = [
   { re: /^\/admin$/, keys: [], role: 'admin', view: adminDashboardView },
   { re: /^\/admin\/oversight$/, keys: [], role: 'admin', view: adminOversightView },
   { re: /^\/faculty$/, keys: [], role: 'faculty', view: facultyExamsView },
+  { re: /^\/faculty\/classes$/, keys: [], role: 'faculty', view: facultyClassesView },
   { re: /^\/faculty\/students$/, keys: [], role: 'faculty', view: facultyStudentsView },
   { re: /^\/faculty\/exams\/new$/, keys: [], role: 'faculty', view: examFormView },
   { re: /^\/faculty\/exams\/(\d+)\/edit$/, keys: ['id'], role: 'faculty', view: examFormView },

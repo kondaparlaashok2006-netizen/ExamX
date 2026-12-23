@@ -163,6 +163,7 @@ export async function facultyExamView(root, ctx) {
       subtitle: `
         <div class="sub-line">
           <span>${esc(exam.subject)}</span><span class="sub-dot">·</span><span class="chip chip-accent">${esc(exam.class_section)}</span>
+          ${exam.branch ? `<span class="chip chip-accent">${esc(exam.branch)} branch</span>` : ''}
           <span class="sub-dot">·</span>${examStatusChip(exam.status)}
           ${released ? '<span class="chip chip-released">Results released</span>' : ''}
         </div>`,

@@ -4,10 +4,32 @@ import {
   backLink, esc, fmtDuration, fmtWindow, fromLocalInput, icon, loadingBlock, shell, toast, toLocalInput,
 } from '../ui.js';
 
+const YEAR_NAMES = { 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' };
+const yearLabel = (y) => YEAR_NAMES[Number(y)] || `Year ${y}`;
+
 function defaultSchedule() {
   const start = new Date(Date.now() + 15 * 60000);
   start.setSeconds(0, 0);
   return { start: toLocalInput(start.toISOString()), end: toLocalInput(new Date(start.getTime() + 2 * 3600000).toISOString()) };
+}
+
+function distinctSubjects(assignments, year, section) {
+  const seen = [];
+  for (const a of assignments) {
+    if (year && section && (Number(a.year) !== Number(year) || a.section !== section)) continue;
+    if (!seen.includes(a.subject)) seen.push(a.subject);
+  }
+  return seen;
+}
+
+function distinctClasses(assignments, subject) {
+  const seen = new Map();
+  for (const a of assignments) {
+    if (subject && a.subject !== subject) continue;
+    const key = `${a.year}|${a.section}`;
+    if (!seen.has(key)) seen.set(key, { year: Number(a.year), section: a.section, label: `${yearLabel(a.year)} · Section ${a.section}` });
+  }
+  return [...seen.values()].sort((x, y) => x.year - y.year || x.section.localeCompare(y.section));
 }
 
 export async function examFormView(root, ctx) {
@@ -20,13 +42,13 @@ export async function examFormView(root, ctx) {
   });
 
   let detail = null;
-  let sections = [];
+  let assignments = [];
   try {
     const [dash, examDetail] = await Promise.all([
       api('GET', '/api/faculty/dashboard'),
       editingId ? api('GET', `/api/faculty/exams/${editingId}`) : Promise.resolve(null),
     ]);
-    sections = dash.stats.sections || [];
+    assignments = dash.assignments || [];
     detail = examDetail;
   } catch (err) {
     if (ctx.isStale()) return;
@@ -44,13 +66,45 @@ export async function examFormView(root, ctx) {
     return;
   }
 
+  // Current selection (subject + year + section) must always be a class the faculty teaches.
+  const current = {
+    subject: detail ? detail.exam.subject : '',
+    year: detail ? Number(detail.exam.year) : null,
+    section: detail ? detail.exam.section : '',
+  };
+  const initialClasses = distinctClasses(assignments, current.subject);
+  if (!initialClasses.length && assignments.length) {
+    current.subject = assignments[0].subject;
+    current.year = Number(assignments[0].year);
+    current.section = assignments[0].section;
+  } else if (current.subject && !initialClasses.some((c) => c.year === current.year && c.section === current.section)) {
+    current.year = initialClasses[0].year;
+    current.section = initialClasses[0].section;
+  }
+
   const sched = detail
     ? { start: toLocalInput(detail.exam.start_at), end: toLocalInput(detail.exam.end_at) }
     : defaultSchedule();
   let questions = detail
-    ? detail.questions.map((q) => ({ question_text: q.question_text, max_marks: q.max_marks }))
-    : [{ question_text: '', max_marks: 10 }];
+    ? detail.questions.map((q) => ({
+      question_text: q.question_text,
+      max_marks: q.max_marks,
+      requires_diagram: !!q.requires_diagram,
+      model_answer: q.model_answer || '',
+    }))
+    : [{ question_text: '', max_marks: 10, requires_diagram: false, model_answer: '' }];
   let busy = false;
+
+  function subjectOptions() {
+    const subjects = distinctSubjects(assignments, current.year, current.section);
+    if (current.subject && !subjects.includes(current.subject)) subjects.unshift(current.subject);
+    return subjects.map((s) => `<option value="${esc(s)}" ${s === current.subject ? 'selected' : ''}>${esc(s)}</option>`).join('');
+  }
+
+  function classOptions() {
+    const classes = distinctClasses(assignments, current.subject);
+    return classes.map((c) => `<option value="${c.year}|${esc(c.section)}" ${c.year === Number(current.year) && c.section === current.section ? 'selected' : ''}>${esc(c.label)}</option>`).join('');
+  }
 
   function questionEditor(q, i) {
     return `
@@ -65,6 +119,14 @@ export async function examFormView(root, ctx) {
           </div>
         </div>
         <textarea class="textarea q-text" rows="3" placeholder="Write the essay question…" aria-label="Question ${i + 1} text">${esc(q.question_text)}</textarea>
+        <label class="check-line q-diagram-line">
+          <input type="checkbox" class="q-diagram" ${q.requires_diagram ? 'checked' : ''}>
+          <span><b>Requires a diagram photo</b> — the student must capture a hand-drawn diagram with their device camera and attach it to this answer.</span>
+        </label>
+        <div class="field q-model-field">
+          <label class="label q-model-label">Model / correct answer <span class="label-opt">optional — used by the grading assistant, never shown to students</span></label>
+          <textarea class="textarea q-model" rows="2" placeholder="Write the key points a full-mark answer contains…" aria-label="Model answer for question ${i + 1}">${esc(q.model_answer || '')}</textarea>
+        </div>
       </div>`;
   }
 
@@ -78,6 +140,8 @@ export async function examFormView(root, ctx) {
     questions = [...blocks].map((b) => ({
       question_text: b.querySelector('.q-text').value,
       max_marks: b.querySelector('.q-marks').value,
+      requires_diagram: b.querySelector('.q-diagram').checked,
+      model_answer: b.querySelector('.q-model').value,
     }));
     return questions;
   }
@@ -89,12 +153,21 @@ export async function examFormView(root, ctx) {
     setText('#sum-q', String(qList.length));
     setText('#sum-m', String(marks));
     setText('#total-marks-chip', `${marks} mark${marks === 1 ? '' : 's'}`);
+    setText('#sum-class', current.subject && current.year ? `${current.subject} · ${yearLabel(current.year)} · ${current.section}` : '—');
     const dur = Number(root.querySelector('#f-duration').value);
     setText('#sum-d', Number.isFinite(dur) && dur > 0 ? fmtDuration(dur) : '—');
     const start = fromLocalInput(root.querySelector('#f-start').value);
     const end = fromLocalInput(root.querySelector('#f-end').value);
     setText('#sum-w', start && end ? fmtWindow(start, end) : '—');
     setText('#sum-v', root.querySelector('#f-threshold').value || '—');
+  }
+
+  function refreshClassSelects() {
+    const subjectEl = root.querySelector('#f-subject');
+    const classEl = root.querySelector('#f-class');
+    if (!subjectEl || !classEl) return;
+    subjectEl.innerHTML = subjectOptions();
+    classEl.innerHTML = classOptions();
   }
 
   function showError(message) {
@@ -117,11 +190,16 @@ export async function examFormView(root, ctx) {
   function validate() {
     const $ = (sel) => root.querySelector(sel);
     const title = $('#f-title').value.trim();
-    const subject = $('#f-subject').value.trim();
-    const section = $('#f-section').value.trim();
+    const subject = current.subject;
+    const year = Number(current.year);
+    const section = current.section;
     if (!title) return { ok: false, message: 'Give the exam a title.', focus: $('#f-title') };
-    if (!subject) return { ok: false, message: 'Enter the subject.', focus: $('#f-subject') };
-    if (!section) return { ok: false, message: 'Enter the class / section this exam is for.', focus: $('#f-section') };
+    if (!subject) return { ok: false, message: 'Choose the subject you teach for this exam.', focus: $('#f-subject') };
+    if (!Number.isInteger(year) || year < 1 || year > 4) return { ok: false, message: 'Choose the year this exam is for.', focus: $('#f-class') };
+    if (!section) return { ok: false, message: 'Choose the year / section this exam is for.', focus: $('#f-class') };
+    if (!assignments.some((a) => a.subject === subject && Number(a.year) === year && a.section === section)) {
+      return { ok: false, message: 'You can only create exams for a subject you teach to that year/section. Add it under Classes first.', focus: $('#f-subject') };
+    }
     const start = fromLocalInput($('#f-start').value);
     const end = fromLocalInput($('#f-end').value);
     if (!start) return { ok: false, message: 'Set the date and time the exam window opens.', focus: $('#f-start') };
@@ -142,16 +220,22 @@ export async function examFormView(root, ctx) {
       if (!qList[i].question_text.trim()) return { ok: false, message: `Write the text for question ${i + 1} (or remove it).`, focus: textEl };
       const marks = Number(qList[i].max_marks);
       if (!Number.isInteger(marks) || marks < 1 || marks > 1000) return { ok: false, message: `Question ${i + 1}: max marks must be a whole number between 1 and 1000.`, focus: marksEl };
+      if (qList[i].model_answer.trim().length > 20000) return { ok: false, message: `Question ${i + 1}: the model answer is too long.`, focus: block.querySelector('.q-model') };
     }
 
     return {
       ok: true,
       payload: {
-        title, subject, class_section: section,
+        title, subject, year, section,
         start_at: start, end_at: end,
         duration_minutes: duration,
         violation_threshold: threshold,
-        questions: qList.map((q) => ({ question_text: q.question_text.trim(), max_marks: Number(q.max_marks) })),
+        questions: qList.map((q) => ({
+          question_text: q.question_text.trim(),
+          max_marks: Number(q.max_marks),
+          requires_diagram: !!q.requires_diagram,
+          model_answer: q.model_answer.trim() || null,
+        })),
       },
     };
   }
@@ -186,13 +270,14 @@ export async function examFormView(root, ctx) {
       showError(err.message || 'Could not save the exam.');
       setBusy(false);
       const field = err.data && err.data.field;
-      const map = { title: '#f-title', subject: '#f-subject', class_section: '#f-section', start_at: '#f-start', end_at: '#f-end', duration_minutes: '#f-duration', violation_threshold: '#f-threshold' };
+      const map = { title: '#f-title', subject: '#f-subject', year: '#f-class', section: '#f-class', start_at: '#f-start', end_at: '#f-end', duration_minutes: '#f-duration', violation_threshold: '#f-threshold' };
       const target = map[field] ? root.querySelector(map[field]) : null;
       if (target) target.focus();
     }
   }
 
   function paint() {
+    const hasClasses = assignments.length > 0;
     root.innerHTML = shell({
       role: 'faculty',
       active: 'exams',
@@ -203,6 +288,7 @@ export async function examFormView(root, ctx) {
         : 'Set the details, window and rules, write your essay questions, then save as a draft or publish straight away.',
       content: `
         <div class="form-back">${backLink(backHref, editingId ? 'Back to exam' : 'Back to exams')}</div>
+        ${hasClasses ? '' : `<div class="notice notice-warn">${icon('layers', 18)}<div><b>No classes yet.</b> You can only create an exam for a subject and year/section you teach. <a href="/faculty/classes" data-link>Add your classes first</a>.</div></div>`}
         <form id="exam-form" class="exam-form" novalidate>
           <div class="form-layout">
             <div class="form-main">
@@ -217,13 +303,20 @@ export async function examFormView(root, ctx) {
                   </div>
                   <div class="field">
                     <label class="label" for="f-subject">Subject</label>
-                    <input class="input" id="f-subject" maxlength="80" placeholder="e.g. Computer Science" value="${esc(detail ? detail.exam.subject : '')}" autocomplete="off">
+                    ${hasClasses
+    ? `<select class="input" id="f-subject">${subjectOptions()}</select>`
+    : `<select class="input" id="f-subject" disabled><option value="">Add a class first</option></select>`}
+                    <span class="hint">Only subjects you teach (from your Classes page) are listed.</span>
                   </div>
                   <div class="field">
-                    <label class="label" for="f-section">Class / section</label>
-                    <input class="input" id="f-section" list="section-list" maxlength="60" placeholder="e.g. CSE-A" value="${esc(detail ? detail.exam.class_section : '')}" autocomplete="off">
-                    <datalist id="section-list">${sections.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
-                    <span class="hint">Only students in this class / section (and enrolled by you) will see the exam.</span>
+                    <label class="label" for="f-class">Year / section</label>
+                    ${hasClasses
+    ? `<select class="input" id="f-class">${classOptions()}</select>`
+    : `<select class="input" id="f-class" disabled><option value="">Add a class first</option></select>`}
+                    <span class="hint">Only students in this year/section of your branch will see the exam — whoever teaches them the subject.</span>
+                  </div>
+                  <div class="field span-2">
+                    ${hasClasses ? `<span class="hint">This exam is created for <b>${esc(current.subject)} · ${esc(yearLabel(current.year))} · Section ${esc(current.section)}</b>. Other faculty may have their own exams for the same class — yours are independent.</span>` : ''}
                   </div>
                 </div>
               </section>
@@ -248,7 +341,7 @@ export async function examFormView(root, ctx) {
                   <div class="field">
                     <label class="label" for="f-threshold">Violation threshold</label>
                     <input class="input" id="f-threshold" type="number" min="1" max="20" step="1" value="${detail ? detail.exam.violation_threshold : 3}">
-                    <span class="hint">Tab switches, app switches and paste attempts each count as one. Reaching this limit auto-submits.</span>
+                    <span class="hint">Tab/app switches, fullscreen exits and paste attempts each count as one. Reaching this limit auto-submits.</span>
                   </div>
                 </div>
               </section>
@@ -257,7 +350,7 @@ export async function examFormView(root, ctx) {
                 <div class="section-head">
                   <div>
                     <h2 class="section-title">Essay questions</h2>
-                    <p class="section-sub">Students answer each question in a text box. You’ll enter marks and a comment per question when grading.</p>
+                    <p class="section-sub">Students answer each question in a text box. Flag a question if it needs a hand-drawn diagram photo; add a model answer to use the grading assistant.</p>
                   </div>
                   <span class="chip chip-accent" id="total-marks-chip">0 marks</span>
                 </div>
@@ -270,6 +363,7 @@ export async function examFormView(root, ctx) {
               <div class="card card-pad side-card">
                 <h3 class="side-title">Summary</h3>
                 <dl class="summary-list">
+                  <div><dt>Class</dt><dd id="sum-class">—</dd></div>
                   <div><dt>Questions</dt><dd id="sum-q">0</dd></div>
                   <div><dt>Total marks</dt><dd id="sum-m">0</dd></div>
                   <div><dt>Attempt length</dt><dd id="sum-d">—</dd></div>
@@ -277,11 +371,11 @@ export async function examFormView(root, ctx) {
                   <div><dt>Violation limit</dt><dd id="sum-v">3</dd></div>
                 </dl>
                 <div class="side-actions">
-                  <button type="submit" class="btn btn-primary btn-block" id="btn-save">${editingId ? 'Save changes' : 'Save draft'}</button>
-                  <button type="button" class="btn btn-secondary btn-block" id="btn-publish">${icon('send', 15)} Save &amp; publish</button>
+                  <button type="submit" class="btn btn-primary btn-block" id="btn-save" ${hasClasses ? '' : 'disabled'}>${editingId ? 'Save changes' : 'Save draft'}</button>
+                  <button type="button" class="btn btn-secondary btn-block" id="btn-publish" ${hasClasses ? '' : 'disabled'}>${icon('send', 15)} Save &amp; publish</button>
                   <a class="btn btn-ghost btn-block" href="${backHref}" data-link>Cancel</a>
                 </div>
-                <p class="hint side-hint">Drafts are private to you. Publishing makes the exam visible to students in the chosen class / section; they can start once the window opens.</p>
+                <p class="hint side-hint">Drafts are private to you. Publishing makes the exam visible to students in the chosen year/section; they can start once the window opens.</p>
               </div>
             </aside>
           </div>
@@ -298,10 +392,33 @@ export async function examFormView(root, ctx) {
     form.addEventListener('submit', (e) => { e.preventDefault(); save(false); });
     root.querySelector('#btn-publish').addEventListener('click', () => save(true));
     form.addEventListener('input', updateSummary);
+    form.addEventListener('change', updateSummary);
+
+    const subjectEl = root.querySelector('#f-subject');
+    const classEl = root.querySelector('#f-class');
+    subjectEl.addEventListener('change', () => {
+      current.subject = subjectEl.value;
+      const classes = distinctClasses(assignments, current.subject);
+      if (!classes.some((c) => c.year === Number(current.year) && c.section === current.section) && classes.length) {
+        current.year = classes[0].year;
+        current.section = classes[0].section;
+      }
+      refreshClassSelects();
+      updateSummary();
+    });
+    classEl.addEventListener('change', () => {
+      const [y, s] = classEl.value.split('|');
+      current.year = Number(y);
+      current.section = s;
+      const subjects = distinctSubjects(assignments, current.year, current.section);
+      if (!subjects.includes(current.subject) && subjects.length) current.subject = subjects[0];
+      refreshClassSelects();
+      updateSummary();
+    });
 
     root.querySelector('#add-question').addEventListener('click', () => {
       collectQuestions();
-      questions.push({ question_text: '', max_marks: 10 });
+      questions.push({ question_text: '', max_marks: 10, requires_diagram: false, model_answer: '' });
       list.innerHTML = questionsHtml();
       updateSummary();
       const blocks = list.querySelectorAll('.q-edit');

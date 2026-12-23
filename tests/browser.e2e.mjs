@@ -48,8 +48,11 @@ async function main() {
   const base = `http://127.0.0.1:${addr.port}`;
   console.log(`ExamX e2e server: ${base}`);
 
-  const browser = await chromium.launch({ channel: 'msedge', headless: true });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const browser = await chromium.launch({
+    channel: 'msedge', headless: true,
+    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+  });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions: ['camera'] });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
 
@@ -70,6 +73,18 @@ async function main() {
   const logout = async () => {
     await page.click('[data-action="logout"]');
     await page.waitForSelector('.landing .hero-title');
+  };
+  // Fullscreen is enforced during an active attempt. If the automatic request was
+  // refused (no gesture / unsupported environment), the gate offers a one-tap button.
+  const ensureExamRoomReady = async () => {
+    await page.waitForSelector('.exam-shell');
+    await sleep(500);
+    if (await page.locator('#fs-gate').count()) {
+      await page.click('#fs-gate-btn');
+      await page.waitForFunction(() => !document.querySelector('#fs-gate'), null, { timeout: 6000 });
+      await sleep(150);
+    }
+    await page.waitForSelector('.q-answer');
   };
   const login = async (role, email, password, { first = false } = {}) => {
     await page.goto(`${base}/${role}/login`);
@@ -158,6 +173,9 @@ async function main() {
     assert.equal(await page.locator('#nf-password').count(), 0, 'admin does not set a faculty password');
     await page.fill('#nf-name', 'Dr. Ada Rao');
     await page.fill('#nf-email', FAC_EMAIL);
+    assert.equal(await page.locator('#nf-branch').count(), 1, 'the branch-less bootstrap admin must choose a branch for faculty');
+    assert.equal(await page.inputValue('#nf-branch'), '');
+    await page.fill('#nf-branch', 'CSE');
     await page.click('.modal-actions [data-x="create"]');
     await page.waitForSelector('.cred-box');
     assert.equal((await page.locator('.cred-box .cred-value').first().textContent()).trim(), FAC_EMAIL);
@@ -204,6 +222,32 @@ async function main() {
     await shot('06b-faculty-assistant');
     await page.click('#assistant-close');
 
+    step('Faculty lists the subjects and year/section they teach on the Classes page');
+    await page.click('.nav-item[href="/faculty/classes"]');
+    await page.waitForSelector('#class-form');
+    assert.match(await page.textContent('.main'), /No classes yet/);
+    await page.fill('#cl-subject', 'Computer Science');
+    await page.selectOption('#cl-year', '2');
+    await page.fill('#cl-section', 'A');
+    await page.click('#add-class');
+    await page.waitForSelector('#classes-list tbody tr');
+    assert.match(await page.textContent('#classes-list'), /Computer Science/);
+    assert.match(await page.textContent('#classes-list'), /2nd Year/);
+    // The same class cannot be added twice.
+    await page.fill('#cl-subject', 'Computer Science');
+    await page.selectOption('#cl-year', '2');
+    await page.fill('#cl-section', 'A');
+    await page.click('#add-class');
+    await page.waitForSelector('#class-error:not([hidden])');
+    assert.match(await page.textContent('#class-error'), /already/i);
+    // A second subject for the same year/section (used by Exam B later).
+    await page.fill('#cl-subject', 'Computer Networks');
+    await page.selectOption('#cl-year', '2');
+    await page.fill('#cl-section', 'A');
+    await page.click('#add-class');
+    await page.waitForFunction(() => document.querySelectorAll('#classes-list tbody tr').length === 2);
+    await shot('06c-faculty-classes');
+
     step('Faculty adds two students and sets each password; email auto-derives from roll number');
     await page.click('.nav-item[href="/faculty/students"]');
     await page.waitForSelector('#add-student');
@@ -214,7 +258,7 @@ async function main() {
     await page.fill('#as-name', 'Ravi Kumar');
     await page.fill('#as-roll', '21X1A0501');
     assert.equal(await page.inputValue('#as-email'), '21x1a0501@college.edu', 'email should auto-fill from roll number');
-    await page.fill('#as-section', 'CSE-A');
+    assert.equal(await page.inputValue('#as-class'), '2|A', 'students join a year/section the faculty teaches');
     await page.fill('#as-password', RAVI_PASS);
     await shot('07-add-student-modal');
     await page.click('.modal-actions [data-x="create"]');
@@ -231,7 +275,6 @@ async function main() {
     await page.waitForSelector('#student-form');
     await page.fill('#as-name', 'Sita Reddy');
     await page.fill('#as-roll', '21X1A0502');
-    await page.fill('#as-section', 'CSE-A');
     await page.fill('#as-password', 'SitaPass!23');
     await page.click('.modal-actions [data-x="create"]');
     await page.waitForSelector('.cred-box');
@@ -267,27 +310,32 @@ async function main() {
     await page.click('.modal-actions [data-x="save"]');
     await page.waitForFunction(() => !document.querySelector('.modal-backdrop'));
 
-    step('Faculty picks up the new section in the exam form via datalist');
+    step('Faculty picks up their subjects and classes in the exam form');
     await page.click('.nav-item[href="/faculty"]');
     await page.waitForSelector('.page-title');
     await page.locator('a[href="/faculty/exams/new"]').first().click();
     await page.waitForSelector('#exam-form');
-    assert.equal(await page.locator('#section-list option').count(), 1);
-    assert.equal(await page.locator('#section-list option').first().getAttribute('value'), 'CSE-A');
+    const subjectOptions = await page.locator('#f-subject option').allTextContents();
+    assert.deepEqual(subjectOptions.sort(), ['Computer Networks', 'Computer Science']);
+    assert.equal(await page.inputValue('#f-class'), '2|A');
+    await page.selectOption('#f-subject', 'Computer Science');
+    assert.equal(await page.inputValue('#f-class'), '2|A');
 
     step('Faculty creates Exam A (draft -> edit -> publish)');
     const now = new Date();
     const startA = new Date(now.getTime() - 5 * 60000);
     const endA = new Date(now.getTime() + 3 * 3600000);
     await page.fill('#f-title', 'Midterm Essay — Databases');
-    await page.fill('#f-subject', 'Computer Science');
-    await page.fill('#f-section', 'CSE-A');
+    await page.selectOption('#f-subject', 'Computer Science');
+    await page.selectOption('#f-class', '2|A');
     await page.fill('#f-start', localInput(startA));
     await page.fill('#f-end', localInput(endA));
     await page.fill('#f-duration', '30');
     await page.fill('#f-threshold', '3');
     await page.fill('.q-edit[data-q="0"] .q-text', 'Explain the CAP theorem with a real-world example.');
     await page.fill('.q-edit[data-q="0"] .q-marks', '10');
+    await page.check('.q-edit[data-q="0"] .q-diagram');
+    await page.fill('.q-edit[data-q="0"] .q-model', 'The CAP theorem states that a distributed data store can guarantee only two of consistency, availability and partition tolerance during a network partition. DynamoDB favours availability during partitions.');
     await page.click('#add-question');
     await page.fill('.q-edit[data-q="1"] .q-text', 'Compare SQL and NoSQL databases and argue for one for a banking ledger.');
     await page.fill('.q-edit[data-q="1"] .q-marks', '15');
@@ -328,14 +376,15 @@ async function main() {
     await page.goto(`${base}/faculty/exams/new`);
     await page.waitForSelector('#exam-form');
     await page.fill('#f-title', 'Short Essay — Networks');
-    await page.fill('#f-subject', 'Computer Networks');
-    await page.fill('#f-section', 'CSE-A');
+    await page.selectOption('#f-subject', 'Computer Networks');
+    await page.selectOption('#f-class', '2|A');
     await page.fill('#f-start', localInput(startA));
     await page.fill('#f-end', localInput(endA));
     await page.fill('#f-duration', '30');
     await page.fill('#f-threshold', '3');
     await page.fill('.q-edit[data-q="0"] .q-text', 'Describe how TCP congestion control works.');
     await page.fill('.q-edit[data-q="0"] .q-marks', '10');
+    await page.fill('.q-edit[data-q="0"] .q-model', 'TCP uses slow start, congestion avoidance, fast retransmit and fast recovery to probe available bandwidth and avoid congestion.');
     await page.click('#add-question');
     await page.fill('.q-edit[data-q="1"] .q-text', 'What is the difference between IPv4 and IPv6?');
     await page.fill('.q-edit[data-q="1"] .q-marks', '10');
@@ -377,7 +426,7 @@ async function main() {
     await shot('14-exam-briefing');
     await page.click('#start-exam');
     await page.waitForSelector('.exam-shell');
-    await page.waitForSelector('.q-answer');
+    await ensureExamRoomReady();
     assert.equal(await page.locator('#assistant-fab').isVisible(), false, 'the assistant widget is hidden in the exam room');
     assert.equal(await footerText(), FOOTER);
     const duringExam = await page.evaluate(async () => {
@@ -399,6 +448,24 @@ async function main() {
     assert.match(await page.textContent('#save-text'), /Unsaved changes/);
     await page.waitForFunction(() => /Saved \d/.test(document.querySelector('#save-text')?.textContent || ''), null, { timeout: 26000 });
     await shot('16-exam-autosaved');
+
+    step('Ravi captures a hand-drawn diagram photo for Q1 with the device camera');
+    await page.click('[data-diagram-capture]');
+    await page.waitForSelector('#cam-video');
+    await page.waitForFunction(() => {
+      const v = document.querySelector('#cam-video');
+      return v && v.readyState >= 2 && v.videoWidth > 0;
+    }, null, { timeout: 10000 });
+    await page.waitForSelector('.modal-actions [data-x="capture"]:not([disabled])');
+    await page.click('.modal-actions [data-x="capture"]');
+    await page.waitForSelector('#cam-shot:not([hidden])');
+    await shot('16b-diagram-camera');
+    await page.click('.modal-actions [data-x="use"]');
+    await page.waitForSelector('.q-diagram-img');
+    await page.waitForFunction(() => /Diagram photo attached/.test(document.querySelector('.toast-stack')?.textContent || ''));
+    assert.equal(await page.locator('.q-diagram-img').count(), 1, 'the captured diagram is attached to Q1');
+    assert.match(await page.textContent('.q-diagram-status'), /Diagram photo saved/);
+    await shot('16c-diagram-attached');
 
     step('Paste is blocked and logged as violation 1/3');
     const pasteResult = await page.evaluate(() => {
@@ -443,10 +510,10 @@ async function main() {
     step('Reloading mid-exam resumes the same attempt with answers and timer intact');
     const beforeReload = await page.textContent('#timer-value');
     await page.reload();
-    await page.waitForSelector('.exam-shell');
-    await page.waitForSelector('.q-answer');
+    await ensureExamRoomReady();
     assert.match(await page.inputValue('.q-answer >> nth=0'), /CAP theorem states/);
     assert.equal(await page.textContent('#viol-count'), '2');
+    assert.equal(await page.locator('.q-diagram-img').count(), 1, 'the captured diagram photo survives the reload');
     const afterReload = await page.textContent('#timer-value');
     const toSec = (t) => { const p = t.split(':').map(Number); return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1]; };
     assert.ok(toSec(afterReload) <= toSec(beforeReload) && toSec(afterReload) > toSec(beforeReload) - 60, `timer should continue, before=${beforeReload} after=${afterReload}`);
@@ -486,10 +553,42 @@ async function main() {
     await page.waitForSelector('#start-exam');
     await page.click('#start-exam');
     await page.waitForSelector('.exam-shell');
+    await ensureExamRoomReady();
     await page.fill('.q-answer >> nth=0', 'TCP uses slow start, congestion avoidance, fast retransmit and fast recovery to probe available bandwidth.');
     await page.fill('.q-answer >> nth=1', 'IPv6 uses 128-bit addresses and a simplified header; IPv4 uses 32-bit addresses.');
     assert.equal(await page.locator('.rail-btn.is-answered').count(), 2);
     await shot('20-exam-room-sita');
+
+    step('Leaving fullscreen during an attempt is a violation and immediately re-prompts fullscreen');
+    const fsActive = await page.evaluate(() => !!document.fullscreenElement);
+    if (fsActive) {
+      await page.evaluate(() => document.exitFullscreen());
+      await page.waitForFunction(() => document.querySelector('#viol-count')?.textContent === '1');
+      await page.waitForFunction(() => /Fullscreen exit/.test(document.querySelector('.exam-toast')?.textContent || ''));
+      if (await page.locator('#fs-gate').count()) {
+        await page.click('#fs-gate-btn');
+        await page.waitForFunction(() => !document.querySelector('#fs-gate'), null, { timeout: 6000 });
+      }
+      await shot('20b-fullscreen-gate');
+    } else {
+      assert.equal(await page.locator('#fs-gate').count(), 0, 'without fullscreen support the exam continues ungated');
+    }
+
+    step('Paste and keyboard-suggestion insertions are blocked at input level (mobile keyboards)');
+    const inputGuards = await page.evaluate(() => {
+      const ta = document.querySelector('.q-answer');
+      const before = ta.value;
+      const pasteEv = new InputEvent('beforeinput', { inputType: 'insertFromPaste', bubbles: true, cancelable: true });
+      ta.dispatchEvent(pasteEv);
+      const suggestionEv = new InputEvent('beforeinput', { inputType: 'insertReplacementText', bubbles: true, cancelable: true });
+      ta.dispatchEvent(suggestionEv);
+      return { pastePrevented: pasteEv.defaultPrevented, suggestionPrevented: suggestionEv.defaultPrevented, valueUnchanged: ta.value === before };
+    });
+    assert.equal(inputGuards.pastePrevented, true, 'mobile paste insertion must be cancelled');
+    assert.equal(inputGuards.suggestionPrevented, true, 'keyboard suggestion replacement must be cancelled');
+    assert.equal(inputGuards.valueUnchanged, true, 'the answer field only accepts typed characters');
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('.exam-toast')).some((el) => /Paste attempt/.test(el.textContent || '')));
+    assert.match(await page.textContent('#viol-count'), /[12]/, 'the paste attempt was logged as a violation');
 
     // Trying to leave straight away would only prompt; instead submit via the rail button.
     await page.click('#submit-top');
@@ -534,6 +633,8 @@ async function main() {
     assert.equal(await page.locator('.violation-list li').count(), 3);
     const answerText = await page.textContent('.answer-card >> nth=0 >> .answer-text');
     assert.match(answerText, /CAP theorem states/);
+    assert.equal(await page.locator('.answer-card >> nth=0 >> .answer-diagram').count(), 1, 'the diagram photo captured for Q1 is shown beside the answer');
+    assert.equal(await page.locator('.answer-card >> nth=0 >> .answer-model').count(), 1, 'the model answer is available as a faculty reference');
     await shot('24-grading');
 
     step('Faculty enters an out-of-range mark: inline validation blocks the save');
@@ -574,8 +675,33 @@ async function main() {
     await page.click('#close-exam');
     await confirmOk();
     await page.waitForSelector('.table-wrap tbody tr a.btn');
+
+    step('Faculty uses the grading assistant to grade Exam B Question 1 in bulk against the model answer');
+    await page.click('#assistant-fab');
+    await page.waitForSelector('#assistant-panel:not([hidden])');
+    await page.locator('.assistant-chip', { hasText: /grading assistant/i }).first().click();
+    await page.waitForSelector('.grading-widget[data-grading-stage="select"]');
+    await page.click('.grading-q-btn >> nth=0');
+    await page.waitForSelector('.grading-widget[data-grading-stage="model_answer"]');
+    assert.match(await page.inputValue('#grading-model-input'), /TCP uses slow start/);
+    await page.click('#grading-propose-btn');
+    await page.waitForSelector('.grading-widget[data-grading-stage="review"]');
+    const gradedBeforeApply = await page.evaluate(async () => {
+      const examId = location.pathname.split('/').pop();
+      const r = await fetch(`/api/faculty/exams/${examId}`);
+      const j = await r.json();
+      return j.submissions[0].graded_count;
+    });
+    assert.equal(gradedBeforeApply, 0, 'suggested marks are never saved before faculty review');
+    await page.fill('.grading-marks-input >> nth=0', '9');
+    await shot('25a-grading-assistant');
+    await page.click('#grading-apply-btn');
+    await page.waitForFunction(() => /Saved marks for 1 student/.test(document.querySelector('.assistant-log')?.textContent || ''));
+    await page.click('#assistant-close');
+
     await page.click('.table-wrap tbody tr a.btn');
     await page.waitForSelector('.answer-card');
+    assert.equal(await page.inputValue('.answer-card >> nth=0 >> .grade-input'), '9', 'marks saved by the grading assistant are on the submission');
     await page.fill('.answer-card >> nth=0 >> .grade-input', '9');
     await page.fill('.answer-card >> nth=0 >> .grade-comment textarea', 'Clear and correct.');
     await page.fill('.answer-card >> nth=1 >> .grade-input', '7');
@@ -607,7 +733,7 @@ async function main() {
     await page.click('.nav-item[href="/admin/oversight"]');
     await page.waitForSelector('.oversight-card');
     const oversight = await page.textContent('.oversight-list');
-    assert.match(oversight, /CSE-A/);
+    assert.match(oversight, /CSE · 2nd Year · A/);
     assert.match(oversight, /Midterm Essay — Databases/);
     assert.match(oversight, /Released/);
     assert.ok(!oversight.includes('Ravi Kumar'), 'oversight must not reveal student names');
@@ -615,13 +741,13 @@ async function main() {
     await logout();
 
     step('A second administrator owns a separate college: empty dashboard, none of admin’s faculty');
-    app.db.prepare('INSERT INTO admins (username, name, email, college, password_hash, created_at) VALUES (?, ?, NULL, ?, NULL, ?)')
-      .run('admin2', 'Greenwood Administrator', 'Greenwood College', new Date().toISOString());
+    app.db.prepare('INSERT INTO admins (username, name, email, college, password_hash, created_at, branch) VALUES (?, ?, NULL, ?, NULL, ?, ?)')
+      .run('admin2', 'Greenwood Administrator', 'Greenwood College', new Date().toISOString(), 'IT');
     await login('admin', 'admin2', 'Admin2Pass!26', { first: true });
     await page.waitForURL(/\/admin$/);
     await page.waitForSelector('#new-faculty');
-    assert.match(await page.textContent('.page-head'), /Administration · Greenwood College/);
-    assert.match(await page.textContent('.side-user-sub'), /@admin2 · Greenwood College/);
+    assert.match(await page.textContent('.page-head'), /Administration · IT branch · Greenwood College/);
+    assert.match(await page.textContent('.side-user-sub'), /@admin2 · IT branch · Greenwood College/);
     assert.match(await page.textContent('#faculty-table'), /No faculty accounts yet/);
     await shot('28b-admin2-separate-college');
     await logout();
@@ -644,6 +770,7 @@ async function main() {
     assert.match(resultText, /12\s*\/\s*15/);
     assert.match(resultText, /Well argued/);
     assert.match(resultText, /Faculty comment/);
+    assert.equal(await page.locator('.result-list .answer-diagram').count(), 1, 'the student sees the diagram photo they captured');
     await shot('30-student-results');
     await logout();
 

@@ -1,6 +1,6 @@
 import { iso, tx } from './util.js';
 
-export const VIOLATION_TYPES = ['tab_switch', 'window_blur', 'paste_attempt'];
+export const VIOLATION_TYPES = ['tab_switch', 'window_blur', 'paste_attempt', 'fullscreen_exit'];
 
 /**
  * Server-side clock enforcement. Called before every API request:
@@ -63,6 +63,9 @@ export function publicExam(e) {
     id: e.id,
     title: e.title,
     subject: e.subject,
+    branch: e.branch || '',
+    year: e.year,
+    section: e.section || '',
     class_section: e.class_section,
     start_at: e.start_at,
     end_at: e.end_at,
@@ -88,12 +91,24 @@ export function studentExamState(exam, submission, nowMs) {
   return 'open';
 }
 
+/** Questions as students see them: never includes the faculty model answer. */
 export function examQuestions(db, examId) {
-  return db.prepare('SELECT id, position, question_text, max_marks FROM exam_questions WHERE exam_id = ? ORDER BY position, id').all(examId);
+  return db.prepare(`
+    SELECT id, position, question_text, max_marks, requires_diagram
+    FROM exam_questions WHERE exam_id = ? ORDER BY position, id
+  `).all(examId);
+}
+
+/** Questions for the owning faculty member, including the model / correct answer. */
+export function examQuestionsWithKeys(db, examId) {
+  return db.prepare(`
+    SELECT id, position, question_text, max_marks, requires_diagram, model_answer
+    FROM exam_questions WHERE exam_id = ? ORDER BY position, id
+  `).all(examId);
 }
 
 export function submissionAnswers(db, submissionId) {
-  return db.prepare('SELECT question_id, answer_text FROM submission_answers WHERE submission_id = ?').all(submissionId);
+  return db.prepare('SELECT question_id, answer_text, diagram_image, diagram_saved_at FROM submission_answers WHERE submission_id = ?').all(submissionId);
 }
 
 export function submissionViolations(db, submissionId) {
@@ -109,7 +124,9 @@ export function buildSession(db, submission, nowMs) {
   return {
     submission: publicSubmission(submission),
     exam: {
-      id: exam.id, title: exam.title, subject: exam.subject, class_section: exam.class_section,
+      id: exam.id, title: exam.title, subject: exam.subject,
+      branch: exam.branch || '', year: exam.year, section: exam.section || '',
+      class_section: exam.class_section,
       start_at: exam.start_at, end_at: exam.end_at, duration_minutes: exam.duration_minutes,
       violation_threshold: exam.violation_threshold, status: exam.status,
       results_released: !!exam.results_released_at,

@@ -85,20 +85,25 @@ afterEach(async () => {
 });
 
 /** Admin creates a faculty account (no password is set); the faculty member's first sign-in sets one. */
-async function makeFaculty(name, email, password = FACULTY_PASSWORD) {
-  const r = await admin.post('/api/admin/faculty', { name, email });
+async function makeFaculty(name, email, password = FACULTY_PASSWORD, { branch = 'CSE', assignments = [{ subject: 'Computer Science', year: 2, section: 'A' }] } = {}) {
+  const r = await admin.post('/api/admin/faculty', { name, email, branch });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   assert.ok(!('password' in r.data) && !('password' in r.data.faculty));
   const client = new Client(base);
   const l = await client.post('/api/auth/faculty/login', { email, password, confirm_password: password });
   assert.equal(l.status, 200, JSON.stringify(l.data));
   assert.equal(l.data.first_login, true);
-  return { id: r.data.faculty.id, client, email, password };
+  for (const a of assignments || []) {
+    const ar = await client.post('/api/faculty/assignments', a);
+    assert.equal(ar.status, 201, JSON.stringify(ar.data));
+  }
+  return { id: r.data.faculty.id, client, email, password, branch };
 }
 
-/** Faculty adds a student with a password they choose; the student signs in with it straight away. */
-async function makeStudent(fac, { name, roll, email, section = 'CSE-A', password = STUDENT_PASSWORD }) {
-  const r = await fac.client.post('/api/faculty/students', { name, roll_number: roll, email, class_section: section, password });
+/** Faculty adds a student to a year/section class they teach, with a password they choose; the student signs in straight away. */
+async function makeStudent(fac, { name, roll, email, year = 2, section = 'A', password = STUDENT_PASSWORD }) {
+  const normalized = String(section).includes('-') ? String(section).split('-').pop() : String(section);
+  const r = await fac.client.post('/api/faculty/students', { name, roll_number: roll, email, year, section: normalized, password });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   assert.ok(!('password' in r.data), 'account creation never returns a password');
   const client = new Client(base);
@@ -120,7 +125,8 @@ function examPayload(overrides = {}) {
   return {
     title: 'Midterm Essay',
     subject: 'Computer Science',
-    class_section: 'CSE-A',
+    year: 2,
+    section: 'A',
     start_at: new Date(BASE).toISOString(),
     end_at: new Date(BASE + 3 * HOUR).toISOString(),
     duration_minutes: 30,
@@ -282,9 +288,9 @@ describe('authentication and role isolation', () => {
 
   test('faculty first sign-in sets the password once; students receive their password from their faculty member', async () => {
     // Admin creates two faculty accounts — no password is set or returned.
-    const createdA = await admin.post('/api/admin/faculty', { name: 'Dr. Ada Rao', email: 'ada@college.edu' });
+    const createdA = await admin.post('/api/admin/faculty', { name: 'Dr. Ada Rao', email: 'ada@college.edu', branch: 'CSE' });
     assert.equal(createdA.status, 201);
-    const createdB = await admin.post('/api/admin/faculty', { name: 'Dr. Bala Iyer', email: 'bala@college.edu' });
+    const createdB = await admin.post('/api/admin/faculty', { name: 'Dr. Bala Iyer', email: 'bala@college.edu', branch: 'CSE' });
     assert.equal(createdB.status, 201);
     assert.equal(app.db.prepare('SELECT password_hash FROM faculty WHERE id = ?').get(createdA.data.faculty.id).password_hash, null);
     assert.equal(app.db.prepare('SELECT password_hash FROM faculty WHERE id = ?').get(createdB.data.faculty.id).password_hash, null);
@@ -325,7 +331,7 @@ describe('authentication and role isolation', () => {
     assert.equal((await new Client(base).post('/api/auth/faculty/login', { email: 'ada@college.edu', password: 'Bala-Pass-2026' })).status, 401);
 
     // A deactivated account cannot claim its first sign-in until it is reactivated.
-    const createdC = await admin.post('/api/admin/faculty', { name: 'Dr. Chen', email: 'chen@college.edu' });
+    const createdC = await admin.post('/api/admin/faculty', { name: 'Dr. Chen', email: 'chen@college.edu', branch: 'CSE' });
     await admin.patch(`/api/admin/faculty/${createdC.data.faculty.id}`, { is_active: false });
     const blockedClaim = await new Client(base).post('/api/auth/faculty/login', { email: 'chen@college.edu', password: 'Chen-Pass-2026', confirm_password: 'Chen-Pass-2026' });
     assert.equal(blockedClaim.status, 403);
@@ -337,8 +343,10 @@ describe('authentication and role isolation', () => {
     // Students are different: their faculty member chooses the password when
     // enrolling them, the student signs in with it straight away, and faculty
     // can replace it at any time (PUT /api/faculty/students/:id/password).
+    const faAssign = await fa.post('/api/faculty/assignments', { subject: 'Computer Science', year: 2, section: 'A' });
+    assert.equal(faAssign.status, 201, JSON.stringify(faAssign.data));
     const student = await fa.post('/api/faculty/students', {
-      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21x1a0501@college.edu', class_section: 'CSE-A',
+      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21x1a0501@college.edu', year: 2, section: 'A',
       password: STUDENT_PASSWORD,
     });
     assert.equal(student.status, 201, JSON.stringify(student.data));
@@ -392,7 +400,7 @@ describe('authentication and role isolation', () => {
     // Student cannot use admin or faculty endpoints
     assert.equal((await sc.get('/api/admin/dashboard')).status, 403);
     assert.equal((await sc.get('/api/faculty/dashboard')).status, 403);
-    assert.equal((await sc.post('/api/faculty/students', { name: 'X', roll_number: 'R1', email: 'r1@college.edu', class_section: 'CSE-A' })).status, 403);
+    assert.equal((await sc.post('/api/faculty/students', { name: 'X', roll_number: 'R1', email: 'r1@college.edu', year: 2, section: 'A' })).status, 403);
     assert.equal((await sc.post('/api/faculty/exams', examPayload())).status, 403);
     assert.equal((await sc.get('/api/faculty/submissions/1')).status, 403);
 
@@ -417,18 +425,18 @@ describe('authentication and role isolation', () => {
 
 describe('admin: faculty accounts', () => {
   test('creates faculty without a password; deactivation kills sessions and blocks sign-in', async () => {
-    const bad = await admin.post('/api/admin/faculty', { name: 'A', email: 'not-an-email' });
+    const bad = await admin.post('/api/admin/faculty', { name: 'A', email: 'not-an-email', branch: 'CSE' });
     assert.equal(bad.status, 400);
-    const noName = await admin.post('/api/admin/faculty', { name: '', email: 'a@college.edu' });
+    const noName = await admin.post('/api/admin/faculty', { name: '', email: 'a@college.edu', branch: 'CSE' });
     assert.equal(noName.status, 400);
 
-    const created = await admin.post('/api/admin/faculty', { name: 'Dr. Ada Rao', email: 'ada@college.edu' });
+    const created = await admin.post('/api/admin/faculty', { name: 'Dr. Ada Rao', email: 'ada@college.edu', branch: 'CSE' });
     assert.equal(created.status, 201);
     assert.ok(!('password' in created.data) && !('password' in created.data.faculty));
     const fid = created.data.faculty.id;
     assert.equal(app.db.prepare('SELECT password_hash FROM faculty WHERE id = ?').get(fid).password_hash, null);
 
-    const dup = await admin.post('/api/admin/faculty', { name: 'Copy', email: 'ADA@college.edu' });
+    const dup = await admin.post('/api/admin/faculty', { name: 'Copy', email: 'ADA@college.edu', branch: 'CSE' });
     assert.equal(dup.status, 409);
 
     const fc = new Client(base);
@@ -465,7 +473,7 @@ describe('admin: faculty accounts', () => {
     assert.equal(dash.status, 200);
     const f = dash.data.faculty.find((x) => x.id === fac.id);
     assert.ok(f);
-    assert.deepEqual(f.classes, ['CSE-A']);
+    assert.deepEqual(f.classes, ['CSE · 2nd Year · A']);
     assert.equal(f.student_count, 2);
     assert.equal(f.exams.length, 1);
     assert.equal(f.exams[0].title, exam.title);
@@ -479,9 +487,9 @@ describe('admin: faculty accounts', () => {
 
 describe('administrators: one per college, fully separate', () => {
   /** Add a second administrator directly in the database, exactly as scripts/create-admin.js does. */
-  async function makeAdmin(username, name = 'Second Administrator', college = null) {
-    app.db.prepare('INSERT INTO admins (username, name, email, college, password_hash, created_at) VALUES (?, ?, NULL, ?, NULL, ?)')
-      .run(username, name, college, new Date(BASE).toISOString());
+  async function makeAdmin(username, name = 'Second Administrator', college = null, branch = 'IT') {
+    app.db.prepare('INSERT INTO admins (username, name, email, college, password_hash, created_at, branch) VALUES (?, ?, NULL, ?, NULL, ?, ?)')
+      .run(username, name, college, new Date(BASE).toISOString(), branch);
     const client = new Client(base);
     const password = `${username}-Pass-2026`;
     const first = await client.post('/api/auth/admin/login', { username, password });
@@ -495,7 +503,7 @@ describe('administrators: one per college, fully separate', () => {
   }
 
   test('a new administrator chooses their own password at first sign-in and owns a separate college', async () => {
-    const other = await makeAdmin('admin1', 'Dr. Meera Rao', 'Greenwood College');
+    const other = await makeAdmin('admin1', 'Dr. Meera Rao', 'Greenwood College', 'IT');
     const me = await other.client.get('/api/auth/me');
     assert.equal(me.status, 200);
     assert.equal(me.data.user.username, 'admin1');
@@ -512,7 +520,7 @@ describe('administrators: one per college, fully separate', () => {
     assert.equal(d1.data.admin.college, 'Greenwood College');
 
     // Each administrator creates faculty; each only ever sees their own.
-    const facA = await admin.post('/api/admin/faculty', { name: 'Dr. Ada Rao', email: 'ada@college.edu' });
+    const facA = await admin.post('/api/admin/faculty', { name: 'Dr. Ada Rao', email: 'ada@college.edu', branch: 'CSE' });
     const facB = await other.client.post('/api/admin/faculty', { name: 'Dr. Bala Iyer', email: 'bala@college.edu' });
     assert.equal(facA.status, 201);
     assert.equal(facB.status, 201);
@@ -536,7 +544,9 @@ describe('administrators: one per college, fully separate', () => {
     // Students and exams created under admin1's faculty never reach admin's dashboard or stats.
     const fb = new Client(base);
     assert.equal((await fb.post('/api/auth/faculty/login', { email: 'bala@college.edu', password: 'Bala-Pass-2026', confirm_password: 'Bala-Pass-2026' })).status, 200);
-    const stu = await fb.post('/api/faculty/students', { name: 'Gita', roll_number: 'R1', email: 'gita@college.edu', class_section: 'CSE-A', password: 'Gita-Pass-2026' });
+    const fbAssign = await fb.post('/api/faculty/assignments', { subject: 'Computer Science', year: 2, section: 'A' });
+    assert.equal(fbAssign.status, 201, JSON.stringify(fbAssign.data));
+    const stu = await fb.post('/api/faculty/students', { name: 'Gita', roll_number: 'R1', email: 'gita@college.edu', year: 2, section: 'A', password: 'Gita-Pass-2026' });
     assert.equal(stu.status, 201);
     const exam = await fb.post('/api/faculty/exams', examPayload());
     assert.equal(exam.status, 201, JSON.stringify(exam.data));
@@ -548,11 +558,14 @@ describe('administrators: one per college, fully separate', () => {
     assert.equal(dashB2.data.stats.students_total, 1);
     assert.equal(dashB2.data.stats.exams_total, 1);
     assert.equal(dashB2.data.stats.live_exams, 0);
-    assert.deepEqual(dashB2.data.faculty[0].classes, ['CSE-A']);
+    assert.deepEqual(dashB2.data.faculty[0].classes, ['IT · 2nd Year · A']);
+    assert.equal(dashB2.data.faculty[0].assignments[0].subject, 'Computer Science');
+    assert.equal(dashB2.data.faculty[0].branch, 'IT');
+    assert.equal(dashB.data.admin.branch, 'IT');
     assert.equal(dashB2.data.faculty[0].student_count, 1);
 
     // A third administrator's empty college is unaffected by both.
-    const third = await makeAdmin('admin2', 'Third Admin', 'Third College');
+    const third = await makeAdmin('admin2', 'Third Admin', 'Third College', 'ECE');
     const dashC = await third.client.get('/api/admin/dashboard');
     assert.equal(dashC.data.faculty.length, 0);
     assert.equal(dashC.data.stats.students_total, 0);
@@ -564,16 +577,30 @@ describe('administrators: one per college, fully separate', () => {
     const dataDir = path.join(dir, 'pgdata');
     try {
       const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'create-admin.js');
-      const out = execFileSync(process.execPath, [script, '--db', dataDir, '--username', 'Admin2', '--name', 'Second College Admin', '--college', 'Riverside College'], { encoding: 'utf8' });
+      const out = execFileSync(process.execPath, [script, '--db', dataDir, '--username', 'Admin2', '--name', 'Second College Admin', '--college', 'Riverside College', '--branch', 'IT'], { encoding: 'utf8' });
       assert.match(out, /Administrator account created/);
       assert.match(out, /Username: admin2/, 'the username is stored lowercase');
 
       // Running it again with the same username is refused.
       let dupError = null;
       try {
-        execFileSync(process.execPath, [script, '--db', dataDir, '--username', 'admin2'], { encoding: 'utf8', stdio: 'pipe' });
+        execFileSync(process.execPath, [script, '--db', dataDir, '--username', 'admin2', '--branch', 'ECE'], { encoding: 'utf8', stdio: 'pipe' });
       } catch (err) { dupError = err; }
       assert.ok(dupError && dupError.status !== 0, 'duplicate username must be refused');
+
+      // A branch can belong to only one administrator: admin2 already owns IT.
+      let dupBranchError = null;
+      try {
+        execFileSync(process.execPath, [script, '--db', dataDir, '--username', 'admin3', '--branch', 'IT'], { encoding: 'utf8', stdio: 'pipe' });
+      } catch (err) { dupBranchError = err; }
+      assert.ok(dupBranchError && dupBranchError.status !== 0, 'duplicate branch must be refused');
+
+      // Branch is required.
+      let noBranchError = null;
+      try {
+        execFileSync(process.execPath, [script, '--db', dataDir, '--username', 'admin4'], { encoding: 'utf8', stdio: 'pipe' });
+      } catch (err) { noBranchError = err; }
+      assert.ok(noBranchError && noBranchError.status !== 0, 'a missing --branch must be refused');
 
       // Invalid usernames are refused before touching the database.
       let badError = null;
@@ -584,9 +611,10 @@ describe('administrators: one per college, fully separate', () => {
 
       const fresh = createApp({ dbPath: dataDir, quiet: true });
       try {
-        const rows = fresh.db.prepare('SELECT username, name, college, password_hash FROM admins ORDER BY id').all();
+        const rows = fresh.db.prepare('SELECT username, name, college, password_hash, branch FROM admins ORDER BY id').all();
         assert.deepEqual(rows.map((r) => r.username), ['admin', 'admin2']);
         assert.equal(rows[1].college, 'Riverside College');
+        assert.equal(rows[1].branch, 'IT');
         assert.equal(rows[1].password_hash, null, 'the new administrator chooses the password at first sign-in');
 
         const addr = await fresh.listen(0);
@@ -613,10 +641,11 @@ describe('administrators: one per college, fully separate', () => {
         assert.equal(claim0.data.user.username, 'admin');
 
         // Each administrator manages only the faculty they created.
-        const f0 = await c0.post('/api/admin/faculty', { name: 'Bootstrap Faculty', email: 'boot@college.edu' });
+        const f0 = await c0.post('/api/admin/faculty', { name: 'Bootstrap Faculty', email: 'boot@college.edu', branch: 'CSE' });
         const f2 = await c2.post('/api/admin/faculty', { name: 'Riverside Faculty', email: 'river@college.edu' });
         assert.equal(f0.status, 201);
         assert.equal(f2.status, 201);
+        assert.equal(f2.data.faculty.branch, 'IT', 'admin2 manages only the IT branch');
         assert.deepEqual((await c0.get('/api/admin/dashboard')).data.faculty.map((f) => f.email), ['boot@college.edu']);
         assert.deepEqual((await c2.get('/api/admin/dashboard')).data.faculty.map((f) => f.email), ['river@college.edu']);
         assert.equal((await c0.patch(`/api/admin/faculty/${f2.data.faculty.id}`, { is_active: false })).status, 404);
@@ -633,13 +662,13 @@ describe('administrators: one per college, fully separate', () => {
 describe('demo seed (scripts/seed-demo.js)', () => {
   test('creates one sample college — admin1, faculty, two students and a live exam — and is safe to re-run', async () => {
     const first = seedDemo(app.db, BASE);
-    assert.deepEqual(first.created, { admin: true, faculty: true, students: 2, exam: true });
+    assert.deepEqual(first.created, { admin: true, faculty: 2, students: 2, exam: true });
     assert.equal(first.skipped.length, 0);
 
     // Re-running changes nothing.
     const again = seedDemo(app.db, BASE + HOUR);
-    assert.deepEqual(again.created, { admin: false, faculty: false, students: 0, exam: false });
-    assert.equal(again.skipped.length, 5);
+    assert.deepEqual(again.created, { admin: false, faculty: 0, students: 0, exam: false });
+    assert.equal(again.skipped.length, 6);
 
     // Sample administrator signs in with the demo password and sees the sample college.
     const a = new Client(base);
@@ -648,7 +677,8 @@ describe('demo seed (scripts/seed-demo.js)', () => {
     assert.equal(al.data.first_login, false);
     assert.equal(al.data.user.college, 'Sunrise Institute of Technology');
     const dash = await a.get('/api/admin/dashboard');
-    assert.equal(dash.data.faculty.length, 1);
+    assert.equal(dash.data.faculty.length, 2);
+    assert.equal(dash.data.admin.branch, 'CSE');
     assert.equal(dash.data.stats.students_total, 2);
     assert.equal(dash.data.stats.exams_total, 1);
     assert.equal(dash.data.stats.live_exams, 1);
@@ -663,6 +693,11 @@ describe('demo seed (scripts/seed-demo.js)', () => {
     assert.equal(fd.data.exams[0].status, 'live');
     assert.equal(fd.data.exams[0].question_count, 2);
     assert.equal(fd.data.exams[0].total_marks, 25);
+    assert.equal(fd.data.exams[0].class_section, 'CSE · 2nd Year · A');
+    assert.equal(fd.data.assignments.length, 1);
+    assert.equal(fd.data.assignments[0].subject, 'Computer Science');
+    assert.equal(fd.data.assignments[0].year, 2);
+    assert.equal(fd.data.assignments[0].section, 'A');
 
     // Sample students sign in with the faculty-set password (by email or roll number).
     for (const [email, roll, password] of [
@@ -688,6 +723,8 @@ describe('demo seed (scripts/seed-demo.js)', () => {
     const started = await s.post(`/api/student/exams/${sd.data.exams[0].id}/start`);
     assert.equal(started.status, 201, JSON.stringify(started.data));
     assert.equal(started.data.questions.length, 2);
+    assert.equal(started.data.questions[0].requires_diagram, 1, 'the seeded Q1 asks for a diagram photo');
+    assert.ok(!('model_answer' in started.data.questions[0]), 'students never receive the model answer');
 
     // The seed added exactly one administrator; the bootstrap `admin` is untouched.
     assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM admins').get().c, 2);
@@ -701,19 +738,19 @@ describe('faculty: student accounts', () => {
 
     // A password is required when enrolling a student, and it must be at least 8 characters.
     const noPassword = await fac.client.post('/api/faculty/students', {
-      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21X1A0501@college.edu', class_section: 'CSE-A',
+      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21X1A0501@college.edu', year: 2, section: 'A',
     });
     assert.equal(noPassword.status, 400);
     assert.equal(noPassword.data.field, 'password');
     const shortPassword = await fac.client.post('/api/faculty/students', {
-      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21X1A0501@college.edu', class_section: 'CSE-A', password: 'short',
+      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21X1A0501@college.edu', year: 2, section: 'A', password: 'short',
     });
     assert.equal(shortPassword.status, 400);
     assert.equal(shortPassword.data.field, 'password');
     assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM students').get().c, 0, 'nothing is created when validation fails');
 
     const created = await fac.client.post('/api/faculty/students', {
-      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21X1A0501@college.edu', class_section: 'CSE-A', password: STUDENT_PASSWORD,
+      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21X1A0501@college.edu', year: 2, section: 'A', password: STUDENT_PASSWORD,
     });
     assert.equal(created.status, 201, JSON.stringify(created.data));
     assert.ok(!('password' in created.data) && !('password' in created.data.student), 'the password is never returned');
@@ -744,14 +781,14 @@ describe('faculty: student accounts', () => {
     assert.equal(badRoll.status, 401);
 
     // Duplicate email (case-insensitive) is rejected across roles.
-    const dup = await fac.client.post('/api/faculty/students', { name: 'Dup', roll_number: '21X1A0599', email: '21x1a0501@college.edu', class_section: 'CSE-A', password: STUDENT_PASSWORD });
+    const dup = await fac.client.post('/api/faculty/students', { name: 'Dup', roll_number: '21X1A0599', email: '21x1a0501@college.edu', year: 2, section: 'A', password: STUDENT_PASSWORD });
     assert.equal(dup.status, 409);
-    const dupRoll = await fac.client.post('/api/faculty/students', { name: 'Dup', roll_number: '21X1A0501', email: 'other@college.edu', class_section: 'CSE-A', password: STUDENT_PASSWORD });
+    const dupRoll = await fac.client.post('/api/faculty/students', { name: 'Dup', roll_number: '21X1A0501', email: 'other@college.edu', year: 2, section: 'A', password: STUDENT_PASSWORD });
     assert.equal(dupRoll.status, 409);
 
     // Each student has their own password: one student's password never opens another account.
     const second = await fac.client.post('/api/faculty/students', {
-      name: 'Meera Nair', roll_number: '21X1A0502', email: '21x1a0502@college.edu', class_section: 'CSE-A', password: 'Meera-Pass-2026',
+      name: 'Meera Nair', roll_number: '21X1A0502', email: '21x1a0502@college.edu', year: 2, section: 'A', password: 'Meera-Pass-2026',
     });
     assert.equal(second.status, 201);
     assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0502@college.edu', password: 'Meera-Pass-2026' })).status, 200);
@@ -791,16 +828,17 @@ describe('faculty: student accounts', () => {
     await fac.client.patch(`/api/faculty/students/${sid}`, { is_active: true });
     assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-NewPass-2026' })).status, 200);
 
-    // Edit name / section
-    const edited = await fac.client.patch(`/api/faculty/students/${sid}`, { name: 'Ravi K.', class_section: 'CSE-B' });
+    // Edit name / section (the faculty teaches section B too)
+    assert.equal((await fac.client.post('/api/faculty/assignments', { subject: 'Computer Science', year: 2, section: 'B' })).status, 201);
+    const edited = await fac.client.patch(`/api/faculty/students/${sid}`, { name: 'Ravi K.', year: 2, section: 'B' });
     assert.equal(edited.status, 200);
     assert.equal(edited.data.student.name, 'Ravi K.');
-    assert.equal(edited.data.student.class_section, 'CSE-B');
+    assert.equal(edited.data.student.class_section, 'CSE · 2nd Year · B');
   });
 
-  test('a faculty member cannot touch another faculty member\'s students', async () => {
+  test('a faculty member who does not teach that class cannot touch its students', async () => {
     const facA = await makeFaculty('Dr. A', 'a@college.edu');
-    const facB = await makeFaculty('Dr. B', 'b@college.edu');
+    const facB = await makeFaculty('Dr. B', 'b@college.edu', undefined, { assignments: [] });
     const stu = await makeStudent(facA, { name: 'Ravi', roll: '21X1A0501', email: '21x1a0501@college.edu' });
     const sid = stu.record.id;
 
@@ -888,25 +926,39 @@ describe('exams: authoring, publishing and visibility', () => {
     assert.equal(futureView.data.questions.length, 2);
   });
 
-  test('students only see exams for their own class/section and their own faculty', async () => {
-    const facA = await makeFaculty('Dr. A', 'a@college.edu');
-    const facB = await makeFaculty('Dr. B', 'b@college.edu');
-    const stuA = await makeStudent(facA, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu', section: 'CSE-A' });
-    const stuOtherSection = await makeStudent(facA, { name: 'Sita', roll: 'R2', email: 'r2@college.edu', section: 'CSE-B' });
-    const stuOtherFaculty = await makeStudent(facB, { name: 'Gita', roll: 'R3', email: 'r3@college.edu', section: 'CSE-A' });
+  test('students see exams for their own year/section from any faculty teaching there — never other classes or branches', async () => {
+    const facA = await makeFaculty('Dr. A', 'a@college.edu', undefined, { assignments: [
+      { subject: 'Computer Science', year: 2, section: 'A' },
+      { subject: 'Computer Science', year: 2, section: 'B' },
+    ] });
+    const facB = await makeFaculty('Dr. B', 'b@college.edu', undefined, { assignments: [{ subject: 'Computer Networks', year: 2, section: 'A' }] });
+    const facOtherBranch = await makeFaculty('Dr. C', 'c@college.edu', undefined, { branch: 'IT', assignments: [{ subject: 'Computer Science', year: 2, section: 'A' }] });
+    const stuA = await makeStudent(facA, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu', section: 'A' });
+    const stuOtherSection = await makeStudent(facA, { name: 'Sita', roll: 'R2', email: 'r2@college.edu', section: 'B' });
+    const stuOtherBranch = await makeStudent(facOtherBranch, { name: 'Gita', roll: 'R3', email: 'r3@college.edu', section: 'A' });
 
-    const detail = await makeExam(facA, { class_section: 'CSE-A' });
-    await publish(facA, detail.exam.id);
+    // Two faculty in the same branch teach the same year/section — each creates their own exam for it.
+    const detailA = await makeExam(facA, { title: 'CS exam', subject: 'Computer Science', year: 2, section: 'A' });
+    const detailB = await makeExam(facB, { title: 'Networks exam', subject: 'Computer Networks', year: 2, section: 'A' });
+    const detailOtherBranch = await makeExam(facOtherBranch, { title: 'IT CS exam', subject: 'Computer Science', year: 2, section: 'A' });
+    await publish(facA, detailA.exam.id);
+    await publish(facB, detailB.exam.id);
+    await publish(facOtherBranch, detailOtherBranch.exam.id);
 
     const cA = await loginStudent('r1@college.edu', stuA.password);
     const cB = await loginStudent('r2@college.edu', stuOtherSection.password);
-    const cC = await loginStudent('r3@college.edu', stuOtherFaculty.password);
+    const cC = await loginStudent('r3@college.edu', stuOtherBranch.password);
 
-    assert.equal((await cA.get('/api/student/dashboard')).data.exams.length, 1);
+    // A student in CSE 2nd Year A sees both CSE exams for that class (whoever teaches the subject).
+    const examsA = (await cA.get('/api/student/dashboard')).data.exams.map((e) => e.title).sort();
+    assert.deepEqual(examsA, ['CS exam', 'Networks exam']);
+    assert.equal((await cA.get('/api/student/dashboard')).data.student.class_section, 'CSE · 2nd Year · A');
+    // Another section sees none of them, and the IT-branch class with the same year/section label is separate.
     assert.equal((await cB.get('/api/student/dashboard')).data.exams.length, 0);
-    assert.equal((await cC.get('/api/student/dashboard')).data.exams.length, 0);
-    assert.equal((await cB.get(`/api/student/exams/${detail.exam.id}`)).status, 404);
-    assert.equal((await cC.post(`/api/student/exams/${detail.exam.id}/start`)).status, 404);
+    assert.deepEqual((await cC.get('/api/student/dashboard')).data.exams.map((e) => e.title), ['IT CS exam']);
+    assert.equal((await cB.get(`/api/student/exams/${detailA.exam.id}`)).status, 404);
+    assert.equal((await cB.post(`/api/student/exams/${detailA.exam.id}/start`)).status, 404);
+    assert.equal((await cC.get(`/api/student/exams/${detailA.exam.id}`)).status, 404);
   });
 
   test('two faculty cannot see or manage each other\'s exams, submissions or grades', async () => {
@@ -1681,6 +1733,7 @@ describe('exam notifications', () => {
     const fac = await makeFaculty('Dr. Ada Rao', 'ada@college.edu');
     const a1 = await makeStudent(fac, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu', section: 'CSE-A' });
     const a2 = await makeStudent(fac, { name: 'Sita', roll: 'R2', email: 'r2@college.edu', section: 'CSE-A' });
+    assert.equal((await fac.client.post('/api/faculty/assignments', { subject: 'Computer Science', year: 2, section: 'B' })).status, 201);
     const b1 = await makeStudent(fac, { name: 'Bina', roll: 'R3', email: 'r3@college.edu', section: 'CSE-B' });
     const cA1 = await loginStudent('r1@college.edu', a1.password);
     const cA2 = await loginStudent('r2@college.edu', a2.password);
@@ -1726,6 +1779,310 @@ describe('exam notifications', () => {
     const sitaRows = app.db.prepare('SELECT type FROM student_notifications WHERE student_id = ? AND exam_id = ?')
       .all(a2.record.id, detail.exam.id).map((x) => x.type);
     assert.deepEqual(sitaRows, ['exam_started']);
+  });
+});
+
+describe('branch hierarchy: administrators, classes and shared rosters', () => {
+  test('administrators are branch-scoped; the bootstrap admin must name an unowned branch', async () => {
+    // The bootstrap admin has no branch, so the branch is required.
+    const noBranch = await admin.post('/api/admin/faculty', { name: 'Dr. No Branch', email: 'nb@college.edu' });
+    assert.equal(noBranch.status, 400);
+    assert.equal(noBranch.data.field, 'branch');
+
+    // A branch-scoped administrator (IT) creates only IT faculty and manages only them.
+    app.db.prepare('INSERT INTO admins (username, name, email, college, password_hash, created_at, branch) VALUES (?, ?, NULL, ?, NULL, ?, ?)')
+      .run('itadmin', 'IT Admin', 'Tech College', new Date(BASE).toISOString(), 'IT');
+    const itAdmin = new Client(base);
+    const pw = 'it-admin-Pass-2026';
+    const first = await itAdmin.post('/api/auth/admin/login', { username: 'itadmin', password: pw });
+    assert.equal(first.status, 409);
+    const done = await itAdmin.post('/api/auth/admin/login', { username: 'itadmin', password: pw, confirm_password: pw });
+    assert.equal(done.status, 200, JSON.stringify(done.data));
+    assert.equal(done.data.user.branch, 'IT');
+
+    const cse = await itAdmin.post('/api/admin/faculty', { name: 'Wrong Branch', email: 'wrong@college.edu', branch: 'CSE' });
+    assert.equal(cse.status, 400);
+    assert.match(cse.data.message, /only manages the IT branch/i);
+    const itFac = await itAdmin.post('/api/admin/faculty', { name: 'Dr. IT', email: 'it.fac@college.edu' });
+    assert.equal(itFac.status, 201, JSON.stringify(itFac.data));
+    assert.equal(itFac.data.faculty.branch, 'IT');
+    // The branchless bootstrap admin cannot create faculty in IT — that branch belongs to itadmin.
+    const stolen = await admin.post('/api/admin/faculty', { name: 'Dr. Steal', email: 'steal@college.edu', branch: 'IT' });
+    assert.equal(stolen.status, 409);
+    assert.equal(stolen.data.error, 'BRANCH_TAKEN');
+    const dash = await itAdmin.get('/api/admin/dashboard');
+    assert.equal(dash.data.admin.branch, 'IT');
+    assert.deepEqual(dash.data.faculty.map((f) => f.email), ['it.fac@college.edu']);
+  });
+
+  test('faculty self-manage the classes they teach and can only add students / create exams there', async () => {
+    const fac = await makeFaculty('Dr. Ada Rao', 'ada@college.edu', undefined, { assignments: [] });
+    const dash = await fac.client.get('/api/faculty/dashboard');
+    assert.equal(dash.data.branch, 'CSE');
+    assert.deepEqual(dash.data.assignments, []);
+
+    // Adding a student before naming a class is refused.
+    const early = await fac.client.post('/api/faculty/students', { name: 'Early', roll_number: 'R0', email: 'r0@college.edu', year: 1, section: 'A', password: STUDENT_PASSWORD });
+    assert.equal(early.status, 400);
+    assert.equal(early.data.field, 'section');
+
+    // Creating an exam for a subject/year/section not taught is refused.
+    const badExam = await fac.client.post('/api/faculty/exams', examPayload());
+    assert.equal(badExam.status, 400);
+    assert.equal(badExam.data.field, 'subject');
+
+    // Add the class; duplicate is refused case-insensitively.
+    const added = await fac.client.post('/api/faculty/assignments', { subject: 'Computer Science', year: 2, section: 'A' });
+    assert.equal(added.status, 201, JSON.stringify(added.data));
+    assert.equal(added.data.assignment.class_section, 'CSE · 2nd Year · A');
+    assert.equal(added.data.assignment.branch, 'CSE');
+    const dup = await fac.client.post('/api/faculty/assignments', { subject: 'computer science', year: 2, section: 'a' });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.data.error, 'ASSIGNMENT_EXISTS');
+    const badYear = await fac.client.post('/api/faculty/assignments', { subject: 'Computer Science', year: 5, section: 'A' });
+    assert.equal(badYear.status, 400);
+
+    // Now the student and exam can be created for that class.
+    const stu = await makeStudent(fac, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu' });
+    assert.equal(stu.record.class_section, 'CSE · 2nd Year · A');
+    assert.equal(stu.record.branch, 'CSE');
+    assert.equal(stu.record.year, 2);
+    assert.equal(stu.record.section, 'A');
+    const exam = await makeExam(fac);
+    assert.equal(exam.exam.class_section, 'CSE · 2nd Year · A');
+    assert.equal(exam.exam.year, 2);
+    assert.equal(exam.exam.section, 'A');
+
+    // Remove the assignment: it disappears from the list.
+    const list = await fac.client.get('/api/faculty/assignments');
+    assert.equal(list.data.assignments.length, 1);
+    const removed = await fac.client.del(`/api/faculty/assignments/${list.data.assignments[0].id}`);
+    assert.equal(removed.status, 200);
+    assert.equal(removed.data.assignments.length, 0);
+  });
+
+  test('students are a shared roster per branch + year + section, never duplicated across faculty', async () => {
+    const facA = await makeFaculty('Dr. A', 'a@college.edu', undefined, { assignments: [{ subject: 'Computer Science', year: 2, section: 'A' }] });
+    const facB = await makeFaculty('Dr. B', 'b@college.edu', undefined, { assignments: [{ subject: 'Data Structures', year: 2, section: 'A' }] });
+    const facC = await makeFaculty('Dr. C', 'c@college.edu', undefined, { assignments: [{ subject: 'Mathematics', year: 3, section: 'B' }] });
+
+    const stu = await makeStudent(facA, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu' });
+    // The same roll number in the same class is rejected even when added by another faculty member.
+    const dup = await facB.client.post('/api/faculty/students', { name: 'Copy', roll_number: 'r1', email: 'copy@college.edu', year: 2, section: 'A', password: STUDENT_PASSWORD });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.data.error, 'ROLL_TAKEN');
+
+    // Both faculty teaching the class see the same single student record.
+    const dashA = await facA.client.get('/api/faculty/dashboard');
+    const dashB = await facB.client.get('/api/faculty/dashboard');
+    assert.deepEqual(dashA.data.students.map((s) => s.id), [stu.record.id]);
+    assert.deepEqual(dashB.data.students.map((s) => s.id), [stu.record.id]);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM students').get().c, 1, 'the student is never duplicated');
+
+    // A faculty member teaching a different class cannot see or manage that student.
+    const dashC = await facC.client.get('/api/faculty/dashboard');
+    assert.equal(dashC.data.students.length, 0);
+    assert.equal((await facC.client.patch(`/api/faculty/students/${stu.record.id}`, { name: 'Hacked' })).status, 404);
+    // Shared-class faculty can manage the roster (password change works for both).
+    assert.equal((await facB.client.put(`/api/faculty/students/${stu.record.id}/password`, { password: 'NewPass!234' })).status, 200);
+
+    // Each faculty's exams for the same class are independent; students in the class see all of them.
+    const exA = await makeExam(facA, { title: 'CS Midterm', subject: 'Computer Science' });
+    const exB = await makeExam(facB, { title: 'DS Midterm', subject: 'Data Structures' });
+    await publish(facA, exA.exam.id);
+    await publish(facB, exB.exam.id);
+    const sc = await loginStudent('r1@college.edu', 'NewPass!234');
+    assert.deepEqual((await sc.get('/api/student/dashboard')).data.exams.map((e) => e.title).sort(), ['CS Midterm', 'DS Midterm']);
+    // Faculty still only manage their own exam.
+    assert.equal((await facA.client.get(`/api/faculty/exams/${exB.exam.id}`)).status, 404);
+    assert.equal((await facB.client.get(`/api/faculty/exams/${exA.exam.id}`)).status, 404);
+    // Admin sees both faculty with shared-class student counts.
+    const dashAdmin = await admin.get('/api/admin/dashboard');
+    const rowA = dashAdmin.data.faculty.find((f) => f.email === 'a@college.edu');
+    const rowB = dashAdmin.data.faculty.find((f) => f.email === 'b@college.edu');
+    assert.equal(rowA.student_count, 1);
+    assert.equal(rowB.student_count, 1);
+    assert.deepEqual(rowA.classes, ['CSE · 2nd Year · A']);
+    assert.equal(rowA.assignments[0].subject, 'Computer Science');
+    assert.equal(dashAdmin.data.stats.students_total, 1, 'the shared student is counted once');
+  });
+});
+
+describe('diagram photo answers', () => {
+  test('diagram capture is stored per question, shown to faculty, and never leaks the model answer to students', async () => {
+    const fac = await makeFaculty('Dr. Ada Rao', 'ada@college.edu', undefined, { assignments: [{ subject: 'Computer Science', year: 2, section: 'A' }] });
+    const stu = await makeStudent(fac, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu' });
+    const MODEL = 'A correct answer mentions consistency availability and partition tolerance.';
+    const detail = await makeExam(fac, {
+      questions: [
+        { question_text: 'Draw the CAP triangle.', max_marks: 10, requires_diagram: true, model_answer: MODEL },
+        { question_text: 'Explain SQL joins.', max_marks: 10, requires_diagram: false, model_answer: 'JOIN combines rows from two tables.' },
+      ],
+    });
+    assert.equal(detail.questions[0].requires_diagram, 1);
+    assert.equal(detail.questions[0].model_answer, MODEL);
+    assert.equal((await fac.client.put(`/api/faculty/exams/${detail.exam.id}/questions/${detail.questions[1].id}/model-answer`, { model_answer: 'Updated joins answer.' })).status, 200);
+    await publish(fac, detail.exam.id);
+    const session = await startExam(stu.client, detail.exam.id);
+    assert.equal(session.questions[0].requires_diagram, 1);
+    assert.equal(session.questions[1].requires_diagram, 0);
+    assert.ok(!('model_answer' in session.questions[0]), 'students never receive the model answer');
+    const q1 = session.questions[0].id;
+    const q2 = session.questions[1].id;
+    const subId = session.submission.id;
+    const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    // Validation: non-diagram question, bad mime, empty.
+    const wrongQ = await stu.client.put(`/api/student/submissions/${subId}/questions/${q2}/diagram`, { image: PNG });
+    assert.equal(wrongQ.status, 400);
+    assert.equal(wrongQ.data.error, 'DIAGRAM_NOT_REQUIRED');
+    const badMime = await stu.client.put(`/api/student/submissions/${subId}/questions/${q1}/diagram`, { image: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' });
+    assert.equal(badMime.status, 400);
+    const empty = await stu.client.put(`/api/student/submissions/${subId}/questions/${q1}/diagram`, { image: '' });
+    assert.equal(empty.status, 400);
+    const saved = await stu.client.put(`/api/student/submissions/${subId}/questions/${q1}/diagram`, { image: PNG });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    assert.equal(saved.data.diagram_image, PNG);
+    assert.ok(saved.data.diagram_saved_at);
+    // Saved alongside text in the same attempt, and shown on resume.
+    await stu.client.put(`/api/student/submissions/${subId}/answers`, { answers: [{ question_id: q1, answer_text: 'Diagram attached.' }] });
+    const resume = await stu.client.get(`/api/student/exams/${detail.exam.id}`);
+    assert.equal(resume.data.session.answers.find((a) => a.question_id === q1).diagram_image, PNG);
+    await stu.client.post(`/api/student/submissions/${subId}/submit`, {});
+    // Faculty grading detail shows the captured image, the question flag and the model answer.
+    const subDetail = await fac.client.get(`/api/faculty/submissions/${subId}`);
+    assert.equal(subDetail.status, 200, JSON.stringify(subDetail.data));
+    const a1 = subDetail.data.answers.find((a) => a.question_id === q1);
+    assert.equal(a1.diagram_image, PNG);
+    assert.ok(a1.diagram_saved_at);
+    assert.equal(subDetail.data.questions.find((q) => q.id === q1).requires_diagram, 1);
+    assert.equal(subDetail.data.questions.find((q) => q.id === q1).model_answer, MODEL);
+    assert.equal(subDetail.data.questions.find((q) => q.id === q2).model_answer, 'Updated joins answer.');
+    // Submitting locks the diagram.
+    const lockedPut = await stu.client.put(`/api/student/submissions/${subId}/questions/${q1}/diagram`, { image: PNG });
+    assert.equal(lockedPut.status, 409);
+    assert.equal(lockedPut.data.error, 'SUBMISSION_LOCKED');
+  });
+});
+
+describe('exam room lockdown: fullscreen exit', () => {
+  test('fullscreen exits are logged as violations and count toward auto-submit', async () => {
+    const { fac, client, exam } = await standardExam({ violation_threshold: 2 });
+    const session = await startExam(client, exam.id);
+    const subUrl = `/api/student/submissions/${session.submission.id}/violations`;
+    // Unknown types are still rejected.
+    assert.equal((await client.post(subUrl, { type: 'mouse_move' })).status, 400);
+    const first = await client.post(subUrl, { type: 'fullscreen_exit' });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.violation_count, 1);
+    assert.equal(first.data.locked, false);
+    const second = await client.post(subUrl, { type: 'fullscreen_exit' });
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.equal(second.data.violation_count, 2);
+    assert.equal(second.data.locked, true);
+    assert.equal(second.data.submission.status, 'auto_submitted');
+    assert.equal(second.data.submission.auto_submit_reason, 'violation_threshold');
+    const types = app.db.prepare('SELECT type FROM violation_log WHERE submission_id = ? ORDER BY id').all(session.submission.id).map((r) => r.type);
+    assert.deepEqual(types, ['fullscreen_exit', 'fullscreen_exit']);
+    // Faculty sees both in the violation log.
+    const detail = await fac.client.get(`/api/faculty/submissions/${session.submission.id}`);
+    assert.equal(detail.status, 200, JSON.stringify(detail.data));
+    assert.deepEqual(detail.data.violations.map((v) => v.type), ['fullscreen_exit', 'fullscreen_exit']);
+  });
+});
+
+describe('faculty grading assistant', () => {
+  test('faculty grade all submissions for a question against a model answer — nothing saved until explicit apply', async () => {
+    const fac = await makeFaculty('Dr. Ada Rao', 'ada@college.edu', undefined, { assignments: [{ subject: 'Computer Science', year: 2, section: 'A' }] });
+    const s1 = await makeStudent(fac, { name: 'Ravi', roll: 'R1', email: 'r1@college.edu' });
+    const s2 = await makeStudent(fac, { name: 'Sita', roll: 'R2', email: 'r2@college.edu' });
+    const s3 = await makeStudent(fac, { name: 'Gita', roll: 'R3', email: 'r3@college.edu' });
+    const MODEL = 'The CAP theorem says a distributed system can guarantee consistency, availability and partition tolerance: only two of the three at once during a partition.';
+    const detail = await makeExam(fac, {
+      title: 'CAP Essay',
+      questions: [
+        { question_text: 'Explain the CAP theorem.', max_marks: 10, model_answer: MODEL },
+      ],
+    });
+    await publish(fac, detail.exam.id);
+    const qid = detail.questions[0].id;
+    const good = 'The CAP theorem states a distributed system can guarantee consistency, availability and partition tolerance, but only two of the three during a network partition.';
+    for (const [stu, answer] of [[s1, good], [s2, good], [s3, '']]) {
+      const sess = await startExam(stu.client, detail.exam.id);
+      await stu.client.put(`/api/student/submissions/${sess.submission.id}/answers`, { answers: [{ question_id: qid, answer_text: answer }] });
+      assert.equal((await stu.client.post(`/api/student/submissions/${sess.submission.id}/submit`, {})).status, 200);
+    }
+    const marksInDb = () => app.db.prepare('SELECT submission_id, marks_awarded FROM submission_answers WHERE question_id = ? ORDER BY submission_id').all(qid);
+    assert.deepEqual(marksInDb().map((r) => r.marks_awarded), [null, null, null]);
+
+    // Students never get the grading flow or its data.
+    const studentAsk = await s1.client.post('/api/assistant/chat', { message: 'Grade all submissions with the grading assistant' });
+    assert.equal(studentAsk.status, 200);
+    assert.equal(studentAsk.data.grading, undefined, 'students never get the grading flow');
+    const studentStructured = await s1.client.post('/api/assistant/chat', { grading: { action: 'select', exam_id: detail.exam.id, question_id: qid } });
+    assert.equal(studentStructured.status, 403);
+
+    const intent = await fac.client.post('/api/assistant/chat', { message: 'Grade all submissions with the grading assistant' });
+    assert.equal(intent.status, 200, JSON.stringify(intent.data));
+    assert.equal(intent.data.grading.stage, 'select');
+    const examOpt = intent.data.grading.exams.find((e) => e.id === detail.exam.id);
+    assert.ok(examOpt);
+    assert.equal(examOpt.questions[0].answered_count, 2);
+
+    const picked = await fac.client.post('/api/assistant/chat', { grading: { action: 'select', exam_id: detail.exam.id, question_id: qid } });
+    assert.equal(picked.status, 200, JSON.stringify(picked.data));
+    assert.equal(picked.data.grading.stage, 'model_answer');
+    assert.equal(picked.data.grading.model_answer, MODEL);
+    assert.equal(picked.data.grading.answered_count, 2);
+
+    // Model answer is required.
+    const tooShort = await fac.client.post('/api/assistant/chat', { grading: { action: 'propose', exam_id: detail.exam.id, question_id: qid, model_answer: 'x' } });
+    assert.equal(tooShort.status, 400);
+    const newModel = `${MODEL} Examples: DynamoDB (AP), banking ledger (CP).`;
+    const proposed = await fac.client.post('/api/assistant/chat', { grading: { action: 'propose', exam_id: detail.exam.id, question_id: qid, model_answer: newModel } });
+    assert.equal(proposed.status, 200, JSON.stringify(proposed.data));
+    const review = proposed.data.grading;
+    assert.equal(review.stage, 'review');
+    assert.equal(review.student_count, 3);
+    assert.equal(review.group_count, 2, 'the identical answers are grouped together and the blank answer is its own group');
+    const allStudents = review.groups.flatMap((g) => g.students);
+    assert.equal(allStudents.length, 3);
+    assert.ok(review.groups.some((g) => g.student_count === 2 && g.students.every((x) => x.answer_length > 50)));
+    for (const s of allStudents) {
+      assert.ok(Number.isFinite(s.suggested_marks) && s.suggested_marks >= 0 && s.suggested_marks <= 10);
+    }
+    // The model answer was saved to the question, but marks are untouched until faculty apply.
+    assert.equal(app.db.prepare('SELECT model_answer FROM exam_questions WHERE id = ?').get(qid).model_answer, newModel);
+    assert.deepEqual(marksInDb().map((r) => r.marks_awarded), [null, null, null], 'proposals never write marks');
+
+    const noMarks = await fac.client.post('/api/assistant/chat', { grading: { action: 'apply', exam_id: detail.exam.id, question_id: qid, marks: [] } });
+    assert.equal(noMarks.status, 400);
+    const outOfRange = await fac.client.post('/api/assistant/chat', { grading: { action: 'apply', exam_id: detail.exam.id, question_id: qid, marks: [{ submission_id: allStudents[0].submission_id, marks_awarded: 11 }] } });
+    assert.equal(outOfRange.status, 400);
+
+    // Faculty adjusts one suggested mark and explicitly saves all of them.
+    const marks = allStudents.map((s) => ({ submission_id: s.submission_id, marks_awarded: s.submission_id === allStudents[0].submission_id ? 9 : s.suggested_marks }));
+    const applied = await fac.client.post('/api/assistant/chat', { grading: { action: 'apply', exam_id: detail.exam.id, question_id: qid, marks } });
+    assert.equal(applied.status, 200, JSON.stringify(applied.data));
+    assert.equal(applied.data.grading.stage, 'done');
+    assert.equal(applied.data.grading.applied, 3);
+    const rows = app.db.prepare('SELECT submission_id, marks_awarded, faculty_comment FROM submission_answers WHERE question_id = ? ORDER BY submission_id').all(qid);
+    assert.equal(rows.length, 3);
+    assert.ok(rows.every((r) => r.marks_awarded !== null), 'every reviewed student now has a saved mark');
+    const firstSub = allStudents[0].submission_id;
+    assert.equal(rows.find((r) => r.submission_id === firstSub).marks_awarded, 9, 'the faculty adjustment was saved');
+    // A second apply replaces existing marks (counts replacements).
+    const again = await fac.client.post('/api/assistant/chat', { grading: { action: 'apply', exam_id: detail.exam.id, question_id: qid, marks } });
+    assert.equal(again.status, 200);
+    assert.equal(again.data.grading.replaced, 3);
+    // Another faculty member cannot run it on this exam.
+    const other = await makeFaculty('Dr. B', 'b@college.edu', undefined, { assignments: [{ subject: 'Computer Science', year: 2, section: 'A' }] });
+    const otherTry = await other.client.post('/api/assistant/chat', { grading: { action: 'select', exam_id: detail.exam.id, question_id: qid } });
+    assert.equal(otherTry.status, 404);
+    // Released results lock it.
+    app.db.prepare('UPDATE exams SET results_released_at = ? WHERE id = ?').run(new Date(BASE).toISOString(), detail.exam.id);
+    const locked = await fac.client.post('/api/assistant/chat', { grading: { action: 'propose', exam_id: detail.exam.id, question_id: qid, model_answer: newModel } });
+    assert.equal(locked.status, 409);
+    assert.equal(locked.data.error, 'RESULTS_RELEASED');
   });
 });
 

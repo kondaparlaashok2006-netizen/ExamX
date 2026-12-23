@@ -9,9 +9,12 @@ const MAX_ANSWER_CHARS = 50000;
 const ENDING_SOON_MS = 30 * 60 * 1000;
 
 function scopeExam(db, user, examId) {
+  // A student sees every exam created for their own class (branch + year + section),
+  // whoever of the class's faculty members created it.
   const exam = db.prepare(`
-    SELECT * FROM exams WHERE id = ? AND faculty_id = ? AND class_section = ? AND status != 'draft'
-  `).get(examId, user.faculty_id, user.class_section);
+    SELECT * FROM exams
+    WHERE id = ? AND lower(branch) = lower(?) AND year = ? AND lower(section) = lower(?) AND status != 'draft'
+  `).get(examId, user.branch || '', Number(user.year), user.section || '');
   if (!exam) throw new HttpError(404, 'NOT_FOUND', 'Exam not found.');
   return exam;
 }
@@ -40,9 +43,9 @@ export function registerStudentRoutes(router, { db, now }) {
              (SELECT COUNT(*) FROM exam_questions q WHERE q.exam_id = e.id) AS question_count,
              (SELECT COALESCE(SUM(q.max_marks), 0) FROM exam_questions q WHERE q.exam_id = e.id) AS total_marks
       FROM exams e
-      WHERE e.faculty_id = ? AND e.class_section = ? AND e.status != 'draft'
+      WHERE lower(e.branch) = lower(?) AND e.year = ? AND lower(e.section) = lower(?) AND e.status != 'draft'
       ORDER BY e.start_at DESC, e.id DESC
-    `).all(user.faculty_id, user.class_section);
+    `).all(user.branch || '', Number(user.year), user.section || '');
 
     const subStmt = db.prepare('SELECT * FROM exam_submissions WHERE exam_id = ? AND student_id = ?');
     const scoreStmt = db.prepare(`
@@ -64,6 +67,9 @@ export function registerStudentRoutes(router, { db, now }) {
         id: exam.id,
         title: exam.title,
         subject: exam.subject,
+        branch: exam.branch || '',
+        year: exam.year,
+        section: exam.section || '',
         class_section: exam.class_section,
         start_at: exam.start_at,
         end_at: exam.end_at,
@@ -84,6 +90,7 @@ export function registerStudentRoutes(router, { db, now }) {
       student: {
         id: user.id, name: user.name, email: user.email,
         roll_number: user.roll_number, class_section: user.class_section,
+        branch: user.branch || '', year: user.year, section: user.section || '',
       },
       exams,
       server_now: ctx.now,
@@ -109,11 +116,13 @@ export function registerStudentRoutes(router, { db, now }) {
 
     let questionsForStudent = questions.map((q) => ({
       id: q.id, position: q.position, question_text: q.question_text, max_marks: q.max_marks,
+      requires_diagram: !!q.requires_diagram,
     }));
     let answers = [];
     if (sub) {
       const rows = db.prepare(`
-        SELECT q.id AS question_id, COALESCE(a.answer_text, '') AS answer_text, a.marks_awarded, a.faculty_comment
+        SELECT q.id AS question_id, COALESCE(a.answer_text, '') AS answer_text, a.marks_awarded, a.faculty_comment,
+               a.diagram_image, a.diagram_saved_at
         FROM exam_questions q
         LEFT JOIN submission_answers a ON a.question_id = q.id AND a.submission_id = ?
         WHERE q.exam_id = ? ORDER BY q.position, q.id
@@ -122,9 +131,13 @@ export function registerStudentRoutes(router, { db, now }) {
         answers = rows.map((r) => ({
           question_id: r.question_id, answer_text: r.answer_text,
           marks_awarded: r.marks_awarded, faculty_comment: r.faculty_comment,
+          diagram_image: r.diagram_image || null, diagram_saved_at: r.diagram_saved_at || null,
         }));
       } else {
-        answers = rows.map((r) => ({ question_id: r.question_id, answer_text: r.answer_text }));
+        answers = rows.map((r) => ({
+          question_id: r.question_id, answer_text: r.answer_text,
+          diagram_image: r.diagram_image || null, diagram_saved_at: r.diagram_saved_at || null,
+        }));
       }
     }
 
@@ -221,6 +234,63 @@ export function registerStudentRoutes(router, { db, now }) {
     });
   });
 
+  /* ------------------------------------------- diagram photo for an answer */
+
+  const MAX_DIAGRAM_CHARS = 4_000_000; // base64 data URL (~3 MB image)
+  const DIAGRAM_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=\s]+$/;
+
+  function diagramQuestion(db, sub, rawQid) {
+    const qid = toId(rawQid);
+    const q = db.prepare('SELECT * FROM exam_questions WHERE id = ? AND exam_id = ?').get(qid, sub.exam_id);
+    if (!q) throw new HttpError(404, 'NOT_FOUND', 'Question not found.');
+    if (!q.requires_diagram) {
+      throw new HttpError(400, 'DIAGRAM_NOT_REQUIRED', 'This question does not ask for a diagram photo.', { field: 'question_id' });
+    }
+    return q;
+  }
+
+  /**
+   * Attach a live camera capture (a data-URL JPEG/PNG/WebP photo) to one
+   * diagram question of the in-progress attempt. The typed answer text can be
+   * saved alongside through the normal answers endpoint.
+   */
+  router.put('/api/student/submissions/:id/questions/:qid/diagram', student, (ctx) => {
+    const sub = ownSubmission(db, ctx.user, toId(ctx.params.id));
+    if (sub.status !== 'in_progress') throw lockedError(db, sub);
+    const q = diagramQuestion(db, sub, ctx.params.qid);
+    const body = bodyOf(ctx);
+    const image = typeof body.image === 'string' ? body.image.trim() : '';
+    if (!image) throw new HttpError(400, 'VALIDATION_ERROR', 'Capture a photo of your diagram first.', { field: 'image' });
+    if (image.length > MAX_DIAGRAM_CHARS) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'The diagram photo is too large. Please capture it again.', { field: 'image' });
+    }
+    if (!DIAGRAM_DATA_URL_RE.test(image)) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'The diagram must be a JPEG, PNG or WebP camera photo.', { field: 'image' });
+    }
+    const nowMs = now();
+    const ts = iso(nowMs);
+    db.prepare(`
+      UPDATE submission_answers SET diagram_image = ?, diagram_saved_at = ?, updated_at = ?
+      WHERE submission_id = ? AND question_id = ?
+    `).run(image, ts, ts, sub.id, q.id);
+    return json(ctx.res, 200, {
+      ok: true, question_id: q.id, diagram_image: image, diagram_saved_at: ts,
+      remaining_ms: Math.max(0, Date.parse(sub.deadline_at) - nowMs), server_now: nowMs,
+    });
+  });
+
+  router.delete('/api/student/submissions/:id/questions/:qid/diagram', student, (ctx) => {
+    const sub = ownSubmission(db, ctx.user, toId(ctx.params.id));
+    if (sub.status !== 'in_progress') throw lockedError(db, sub);
+    const q = diagramQuestion(db, sub, ctx.params.qid);
+    const ts = iso(now());
+    db.prepare(`
+      UPDATE submission_answers SET diagram_image = NULL, diagram_saved_at = NULL, updated_at = ?
+      WHERE submission_id = ? AND question_id = ?
+    `).run(ts, sub.id, q.id);
+    return json(ctx.res, 200, { ok: true, question_id: q.id, diagram_image: null, server_now: now() });
+  });
+
   router.post('/api/student/submissions/:id/violations', student, (ctx) => {
     const sub = ownSubmission(db, ctx.user, toId(ctx.params.id));
     const body = bodyOf(ctx);
@@ -307,8 +377,9 @@ export function registerStudentRoutes(router, { db, now }) {
     }
 
     const rows = db.prepare(`
-      SELECT q.id AS question_id, q.position, q.question_text, q.max_marks,
-             COALESCE(a.answer_text, '') AS answer_text, a.marks_awarded, a.faculty_comment
+      SELECT q.id AS question_id, q.position, q.question_text, q.max_marks, q.requires_diagram,
+             COALESCE(a.answer_text, '') AS answer_text, a.marks_awarded, a.faculty_comment,
+             a.diagram_image, a.diagram_saved_at
       FROM exam_questions q
       LEFT JOIN submission_answers a ON a.question_id = q.id AND a.submission_id = ?
       WHERE q.exam_id = ? ORDER BY q.position, q.id
@@ -319,14 +390,18 @@ export function registerStudentRoutes(router, { db, now }) {
 
     return json(ctx.res, 200, {
       exam: {
-        id: exam.id, title: exam.title, subject: exam.subject, class_section: exam.class_section,
+        id: exam.id, title: exam.title, subject: exam.subject,
+        branch: exam.branch || '', year: exam.year, section: exam.section || '',
+        class_section: exam.class_section,
         start_at: exam.start_at, end_at: exam.end_at, duration_minutes: exam.duration_minutes,
       },
       released_at: exam.results_released_at,
       submission: publicSubmission(sub),
       questions: rows.map((r) => ({
         question_id: r.question_id, position: r.position, question_text: r.question_text, max_marks: r.max_marks,
+        requires_diagram: !!r.requires_diagram,
         answer_text: r.answer_text, marks_awarded: r.marks_awarded, faculty_comment: r.faculty_comment,
+        diagram_image: r.diagram_image || null, diagram_saved_at: r.diagram_saved_at || null,
       })),
       total_obtained: Math.round(obtained * 100) / 100,
       total_max: totalMax,
@@ -345,9 +420,9 @@ export function registerStudentRoutes(router, { db, now }) {
     const nowMs = ctx.now;
     const exams = db.prepare(`
       SELECT id, title, start_at, end_at FROM exams
-      WHERE faculty_id = ? AND class_section = ? AND status = 'live'
+      WHERE lower(branch) = lower(?) AND year = ? AND lower(section) = lower(?) AND status = 'live'
       ORDER BY start_at, id
-    `).all(user.faculty_id, user.class_section);
+    `).all(user.branch || '', Number(user.year), user.section || '');
 
     const seen = new Set(
       db.prepare('SELECT exam_id, type FROM student_notifications WHERE student_id = ?').all(user.id)

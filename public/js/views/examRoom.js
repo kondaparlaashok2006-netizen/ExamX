@@ -5,12 +5,71 @@ import {
   icon, openModal, setRole, toast,
 } from '../ui.js';
 
-const VIOLATION_LABEL = { tab_switch: 'Tab switch', window_blur: 'App / window switch', paste_attempt: 'Paste attempt' };
+const VIOLATION_LABEL = {
+  tab_switch: 'Tab switch', window_blur: 'App / window switch', paste_attempt: 'Paste attempt', fullscreen_exit: 'Fullscreen exit',
+};
 const AUTOSAVE_MS = 20000;
+const MAX_DIAGRAM_DIM = 1280;
 
 function wordCount(text) {
   const t = String(text || '').trim();
   return t ? t.split(/\s+/).length : 0;
+}
+
+function fsElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+function fsSupported() {
+  const el = document.documentElement;
+  const canRequest = !!(el.requestFullscreen || el.webkitRequestFullscreen);
+  const enabled = document.fullscreenEnabled !== false && document.webkitFullscreenEnabled !== false;
+  return canRequest && enabled;
+}
+
+async function requestFullscreenNow() {
+  const el = document.documentElement;
+  try {
+    if (el.requestFullscreen) {
+      const p = el.requestFullscreen({ navigationUI: 'hide' });
+      if (p && typeof p.then === 'function') await p;
+      return true;
+    }
+    if (el.webkitRequestFullscreen) {
+      el.webkitRequestFullscreen();
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function exitFullscreenNow() {
+  try {
+    const p = document.exitFullscreen ? document.exitFullscreen() : (document.webkitExitFullscreen ? document.webkitExitFullscreen() : null);
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch { /* ignore */ }
+}
+
+function cameraErrorMessage(err) {
+  const name = err && err.name;
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return 'Camera permission was blocked. Allow camera access for this site in your browser settings, then try again.';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'No camera was found on this device.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'The camera is busy or could not be opened. Close other apps using the camera and try again.';
+  }
+  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+    return 'This device’s camera does not support the requested mode.';
+  }
+  if (name === 'SecurityError') {
+    return 'Camera access needs a secure (HTTPS) connection. Open ExamX over HTTPS and try again.';
+  }
+  return 'Could not start the camera. Check that this device has a camera and that camera access is allowed.';
 }
 
 function messagePage(root, { iconName = 'info', title, text = '', extra = '' }) {
@@ -64,6 +123,8 @@ function renderBriefing(root, ctx, data) {
   document.title = `${data.exam.title} · ExamX`;
   const e = data.exam;
   const totalMarks = data.questions.reduce((n, q) => n + q.max_marks, 0);
+  const hasDiagram = data.questions.some((q) => q.requires_diagram);
+  const hasFullscreen = fsSupported();
   root.innerHTML = `
     <div class="exam-message-wrap exam-brief-wrap">
       <div class="card exam-brief">
@@ -82,7 +143,9 @@ function renderBriefing(root, ctx, data) {
             <li>${icon('lock', 17)}<span><b>One attempt only.</b> You can’t restart. If you reload or lose your connection, you’ll resume exactly where you left off.</span></li>
             <li>${icon('clock', 17)}<span><b>The timer is synced to the server</b>, not your device. It starts the moment you click Start. When it reaches zero — or when the exam window closes, whichever comes first — your exam is submitted automatically.</span></li>
             <li>${icon('shield', 17)}<span><b>Stay in this tab.</b> Tab switches, switching to another app and paste attempts are each recorded as a violation. Reaching <b>${e.violation_threshold}</b> auto-submits your exam.</span></li>
-            <li>${icon('clipboard', 17)}<span><b>Copy, cut, paste and right-click are disabled</b> while you answer.</span></li>
+            ${hasFullscreen ? `<li>${icon('maximize', 17)}<span><b>Fullscreen is enforced.</b> The exam runs in fullscreen — leaving fullscreen is recorded as a violation (just like switching tabs) and you’ll be asked to re-enter fullscreen straight away.</span></li>` : ''}
+            ${hasDiagram ? `<li>${icon('camera', 17)}<span><b>Some questions need a diagram photo.</b> When a question says “Diagram photo required”, draw your diagram on paper and capture it with your device camera — it is attached to that question’s answer.</span></li>` : ''}
+            <li>${icon('clipboard', 17)}<span><b>Copy, cut, paste and right-click are disabled</b> while you answer — including paste and keyboard-suggestion insertions on mobile keyboards. Answers can only be typed.</span></li>
             <li>${icon('check-circle', 17)}<span><b>Answers autosave every 20 seconds</b>, so nothing is lost on a crash or accidental close.</span></li>
           </ul>
         </div>
@@ -178,11 +241,16 @@ function mountRoom(root, ctx, session) {
 
   const answerMap = new Map(questions.map((q) => {
     const a = session.answers.find((x) => x.question_id === q.id);
-    return [q.id, a ? a.answer_text : ''];
+    return [q.id, a ? (a.answer_text || '') : ''];
   }));
+  const diagramMap = new Map();
+  for (const a of session.answers) {
+    if (a.diagram_image) diagramMap.set(a.question_id, { image: a.diagram_image, savedAt: a.diagram_saved_at || null });
+  }
 
   const st = {
     answers: answerMap,
+    diagrams: diagramMap,
     violationCount: session.submission.violation_count,
     threshold: session.threshold,
     deadlineMs: Date.parse(session.deadline_at),
@@ -196,16 +264,20 @@ function mountRoom(root, ctx, session) {
     status: 'in_progress',
     lastSavedAtIso: null,
     timers: [],
+    fsSupported: fsSupported(),
+    fsEver: !!fsElement(),
+    lastPasteViolationAt: 0,
   };
   const active = () => !st.submitted && st.status === 'in_progress' && !st.finalized;
   const $ = (sel) => root.querySelector(sel);
   const activeSave = { p: null };
   let tornDown = false;
 
-  /* ------------------------------------------------------------- shell html */
-
   const initialText = (qid) => st.answers.get(qid) ?? '';
+  const isAnswered = (qid) => (st.answers.get(qid) ?? '').trim().length > 0 || st.diagrams.has(qid);
   const endsWithWindow = Math.abs(st.deadlineMs - st.examEndMs) < 1000;
+
+  /* ------------------------------------------------------------- shell html */
 
   root.innerHTML = `
   <div class="exam-shell" data-role="student">
@@ -237,7 +309,7 @@ function mountRoom(root, ctx, session) {
       <aside class="exam-rail" aria-label="Questions">
         <div class="rail-label">Questions</div>
         <div class="rail-grid" id="rail-grid">
-          ${questions.map((q, i) => `<button type="button" class="rail-btn ${initialText(q.id).trim() ? 'is-answered' : ''}" data-goto="${q.id}" aria-label="Go to question ${i + 1}">${i + 1}</button>`).join('')}
+          ${questions.map((q, i) => `<button type="button" class="rail-btn ${isAnswered(q.id) ? 'is-answered' : ''}" data-goto="${q.id}" aria-label="Go to question ${i + 1}">${i + 1}</button>`).join('')}
         </div>
         <div class="rail-legend"><span><i class="dot dot-answered"></i>Answered</span><span><i class="dot"></i>Empty</span></div>
         <button type="button" class="btn btn-primary btn-block" id="submit-top">Submit exam</button>
@@ -245,7 +317,7 @@ function mountRoom(root, ctx, session) {
 
       <main class="exam-main" id="exam-main">
         ${endsWithWindow ? `<div class="exam-deadline-note">${icon('flag', 15)}<span>Your attempt ends at <b>${esc(fmtDateTime(session.deadline_at))}</b>, when the exam window closes — even if time remains on your timer.</span></div>` : ''}
-        <div class="exam-notice">${icon('info', 15)}<span>Answers autosave every 20 seconds. Copy, cut, paste and right-click are disabled during this exam.</span></div>
+        <div class="exam-notice">${icon('info', 15)}<span>Answers autosave every 20 seconds. Copy, cut, paste, right-click and keyboard suggestions are disabled during this exam${st.fsSupported ? ' — stay in fullscreen' : ''}.</span></div>
         ${questions.map((q) => `
           <article class="q-card card" id="q-${q.id}" data-qid="${q.id}">
             <header class="q-card-head">
@@ -253,7 +325,19 @@ function mountRoom(root, ctx, session) {
               <span class="q-marks">${q.max_marks} mark${q.max_marks === 1 ? '' : 's'}</span>
             </header>
             <div class="q-text">${esc(q.question_text)}</div>
-            <textarea class="q-answer" id="ans-${q.id}" data-qid="${q.id}" spellcheck="true" placeholder="Write your answer here…" aria-label="Answer for question ${q.position}">${esc(initialText(q.id))}</textarea>
+            ${q.requires_diagram ? `
+            <div class="q-diagram" data-diagram="${q.id}">
+              <div class="q-diagram-head">${icon('camera', 16)}<span><b>Diagram photo required</b> — draw your diagram on paper, then capture it with your device camera. It is attached to this answer alongside your typed text.</span></div>
+              <div class="q-diagram-body">
+                <div class="q-diagram-thumb-wrap" id="diag-thumb-${q.id}"></div>
+                <div class="q-diagram-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" data-diagram-capture="${q.id}">${icon('camera', 15)} <span id="diag-btn-text-${q.id}">Capture diagram</span></button>
+                  <button type="button" class="btn btn-ghost btn-sm btn-ghost-danger" data-diagram-remove="${q.id}" hidden>Remove photo</button>
+                </div>
+              </div>
+              <div class="q-diagram-status" id="diag-status-${q.id}"></div>
+            </div>` : ''}
+            <textarea class="q-answer" id="ans-${q.id}" data-qid="${q.id}" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Write your answer here…" aria-label="Answer for question ${q.position}">${esc(initialText(q.id))}</textarea>
             <footer class="q-card-foot">
               <span class="q-words" id="words-${q.id}">${wordCount(initialText(q.id))} words</span>
               <span class="q-autosave-hint">Autosaves automatically</span>
@@ -305,8 +389,7 @@ function mountRoom(root, ctx, session) {
   function updateRailFor(qid) {
     const btn = examRoot.querySelector(`.rail-btn[data-goto="${qid}"]`);
     if (!btn) return;
-    const answered = (st.answers.get(qid) ?? '').trim().length > 0;
-    btn.classList.toggle('is-answered', answered);
+    btn.classList.toggle('is-answered', isAnswered(qid));
   }
 
   function updateWordCount(ta) {
@@ -324,6 +407,7 @@ function mountRoom(root, ctx, session) {
   function lockInputs() {
     examRoot.classList.add('is-locked');
     examRoot.querySelectorAll('.q-answer').forEach((ta) => { ta.readOnly = true; });
+    examRoot.querySelectorAll('[data-diagram-capture], [data-diagram-remove]').forEach((b) => { b.disabled = true; });
     setSubmitDisabled(true);
   }
 
@@ -519,6 +603,13 @@ function mountRoom(root, ctx, session) {
     reportViolation(type);
   }
 
+  function reportPasteViolation() {
+    const nowMs = Date.now();
+    if (nowMs - st.lastPasteViolationAt < 700) return;
+    st.lastPasteViolationAt = nowMs;
+    if (active()) reportViolation('paste_attempt');
+  }
+
   function showViolationToast(type) {
     const wrap = $('#exam-toasts');
     if (!wrap) return;
@@ -555,16 +646,305 @@ function mountRoom(root, ctx, session) {
     }
   }
 
+  /* ------------------------------------------------------------ fullscreen */
+
+  function showFsGate() {
+    if (!st.fsSupported || $('#fs-gate')) return;
+    const gate = document.createElement('div');
+    gate.id = 'fs-gate';
+    gate.className = 'fs-gate';
+    gate.setAttribute('role', 'dialog');
+    gate.setAttribute('aria-modal', 'true');
+    gate.setAttribute('aria-label', 'Fullscreen required');
+    gate.innerHTML = `
+      <div class="fs-gate-card">
+        <div class="fs-gate-ic">${icon('maximize', 30)}</div>
+        <h2 class="fs-gate-title">Fullscreen is required</h2>
+        <p class="fs-gate-text">This exam runs in fullscreen. Leaving fullscreen is recorded as a violation, just like switching tabs or apps.</p>
+        <button type="button" class="btn btn-primary btn-lg" id="fs-gate-btn">${icon('maximize', 18)} Enter fullscreen to continue</button>
+        <p class="fs-gate-sub">Your timer keeps running. Return to fullscreen to keep answering.</p>
+      </div>`;
+    examRoot.appendChild(gate);
+    gate.querySelector('#fs-gate-btn').addEventListener('click', async () => {
+      const ok = await requestFullscreenNow();
+      setTimeout(() => {
+        if (fsElement()) { hideFsGate(); st.fsEver = true; return; }
+        if (!ok) {
+          // The browser refused or does not really support fullscreen (e.g. an
+          // embedded or headless environment): continue without gating.
+          st.fsSupported = false;
+          hideFsGate();
+          toast('Fullscreen isn’t available in this browser — continuing without fullscreen.', 'warning');
+        }
+      }, 350);
+    });
+    setTimeout(() => { const b = gate.querySelector('#fs-gate-btn'); if (b) b.focus(); }, 30);
+  }
+
+  function hideFsGate() {
+    const gate = $('#fs-gate');
+    if (gate) gate.remove();
+  }
+
+  function onFullscreenChange() {
+    if (!st.fsSupported || tornDown) return;
+    if (fsElement()) {
+      st.fsEver = true;
+      hideFsGate();
+      return;
+    }
+    // Left fullscreen.
+    if (!active() || st.leaving) return;
+    if (st.fsEver) {
+      st.fsEver = false; // one violation per exit, re-armed after re-entering fullscreen
+      reportViolation('fullscreen_exit');
+    }
+    showFsGate();
+    // Immediate re-prompt; without a user gesture the browser may refuse — the
+    // gate button is the one-tap way back in.
+    requestFullscreenNow().then((ok) => {
+      if (ok) setTimeout(() => { if (fsElement()) { hideFsGate(); st.fsEver = true; } }, 250);
+    });
+  }
+
+  async function initFullscreen() {
+    if (!st.fsSupported) return;
+    if (fsElement()) { st.fsEver = true; return; }
+    await requestFullscreenNow();
+    setTimeout(() => {
+      if (tornDown || !active() || !st.fsSupported) return;
+      if (fsElement()) { st.fsEver = true; hideFsGate(); return; }
+      showFsGate();
+    }, 250);
+  }
+
+  /* ---------------------------------------------------------- diagram photo */
+
+  function renderDiagram(qid) {
+    const d = st.diagrams.get(qid);
+    const box = $(`#diag-thumb-${qid}`);
+    const removeBtn = examRoot.querySelector(`[data-diagram-remove="${qid}"]`);
+    const btnText = $(`#diag-btn-text-${qid}`);
+    const status = $(`#diag-status-${qid}`);
+    if (box) {
+      box.innerHTML = d
+        ? `<img class="q-diagram-img" src="${esc(d.image)}" alt="Diagram photo attached to this answer">`
+        : `<div class="q-diagram-empty">${icon('camera', 22)}<span>No diagram photo yet</span></div>`;
+    }
+    if (btnText) btnText.textContent = d ? 'Retake diagram' : 'Capture diagram';
+    if (removeBtn) removeBtn.hidden = !d;
+    if (status) {
+      status.textContent = d && d.savedAt
+        ? `Diagram photo saved at ${fmtClock(d.savedAt)} — attached to this answer.`
+        : (d ? 'Diagram photo attached to this answer.' : '');
+    }
+  }
+
+  function stopStream(holder) {
+    if (holder.stream) {
+      holder.stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+      holder.stream = null;
+    }
+  }
+
+  function openCameraModal(q) {
+    if (!active()) return;
+    const holder = { stream: null, captured: null };
+    let closed = false;
+    let modalEl = null;
+    let modalActions = null;
+
+    function showError(msg) {
+      const box = modalEl.querySelector('#cam-error');
+      if (box) { box.textContent = msg; box.hidden = !msg; }
+    }
+
+    function setLoading(text) {
+      const el = modalEl.querySelector('#cam-loading');
+      const t = modalEl.querySelector('#cam-loading-text');
+      if (el) el.hidden = !text;
+      if (t && text) t.textContent = text;
+    }
+
+    async function startCamera() {
+      const video = modalEl.querySelector('#cam-video');
+      const captureBtn = modalActions.querySelector('[data-x="capture"]');
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        setLoading('');
+        showError('This browser can’t open the camera here. Use a browser with camera support over HTTPS (Chrome, Edge, Safari or Firefox).');
+        return;
+      }
+      showError('');
+      setLoading('Starting camera…');
+      if (captureBtn) captureBtn.disabled = true;
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } catch (err2) {
+          if (closed) return;
+          setLoading('');
+          showError(cameraErrorMessage(err2));
+          return;
+        }
+      }
+      if (closed) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      holder.stream = stream;
+      video.srcObject = stream;
+      try { await video.play(); } catch { /* autoplay/playsinline handled by browser */ }
+      if (closed) return;
+      setLoading('');
+      if (captureBtn) captureBtn.disabled = false;
+      const hint = modalEl.querySelector('#cam-hint');
+      if (hint) hint.textContent = 'Point your device camera at your hand-drawn diagram, then tap “Capture photo”.';
+    }
+
+    function showLive() {
+      const video = modalEl.querySelector('#cam-video');
+      const shot = modalEl.querySelector('#cam-shot');
+      if (video) video.hidden = false;
+      if (shot) { shot.hidden = true; shot.removeAttribute('src'); }
+    }
+
+    function setCapturedActions() {
+      modalActions.innerHTML = `
+        <button type="button" class="btn btn-secondary" data-x="cancel">Cancel</button>
+        <button type="button" class="btn btn-secondary" data-x="retake">Retake</button>
+        <button type="button" class="btn btn-primary" data-x="use">Use photo</button>`;
+      modalActions.querySelector('[data-x="cancel"]').addEventListener('click', () => modal.close());
+      modalActions.querySelector('[data-x="retake"]').addEventListener('click', () => {
+        holder.captured = null;
+        showError('');
+        showLive();
+        setLiveActions();
+        const video = modalEl.querySelector('#cam-video');
+        if (video && holder.stream) {
+          video.play().catch(() => {});
+        } else {
+          startCamera();
+        }
+      });
+      modalActions.querySelector('[data-x="use"]').addEventListener('click', usePhoto);
+    }
+
+    function setLiveActions() {
+      modalActions.innerHTML = `
+        <button type="button" class="btn btn-secondary" data-x="cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" data-x="capture" disabled>Capture photo</button>`;
+      modalActions.querySelector('[data-x="cancel"]').addEventListener('click', () => modal.close());
+      modalActions.querySelector('[data-x="capture"]').addEventListener('click', capture);
+    }
+
+    function capture() {
+      const video = modalEl.querySelector('#cam-video');
+      const shot = modalEl.querySelector('#cam-shot');
+      showError('');
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) {
+        showError('The camera isn’t ready yet. Wait a moment and tap “Capture photo” again.');
+        return;
+      }
+      const scale = Math.min(1, MAX_DIAGRAM_DIM / Math.max(vw, vh));
+      const w = Math.max(1, Math.round(vw * scale));
+      const h = Math.max(1, Math.round(vh * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const g = canvas.getContext('2d');
+      g.drawImage(video, 0, 0, w, h);
+      holder.captured = canvas.toDataURL('image/jpeg', 0.82);
+      shot.src = holder.captured;
+      shot.hidden = false;
+      video.hidden = true;
+      const hint = modalEl.querySelector('#cam-hint');
+      if (hint) hint.textContent = 'Check the photo is clear and shows your whole diagram. Use photo to attach it, or retake.';
+      setCapturedActions();
+    }
+
+    async function usePhoto() {
+      if (!holder.captured) return;
+      const btn = modalActions.querySelector('[data-x="use"]');
+      if (btn && btn.disabled) return;
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+      showError('');
+      try {
+        const res = await api('PUT', `/api/student/submissions/${submissionId}/questions/${q.id}/diagram`, { image: holder.captured });
+        if (closed) return;
+        st.diagrams.set(q.id, { image: res.diagram_image, savedAt: res.diagram_saved_at });
+        renderDiagram(q.id);
+        updateRailFor(q.id);
+        modal.close();
+        toast(`Diagram photo attached to question ${q.position}.`, 'success');
+      } catch (err) {
+        if (err.data && err.data.submission) { modal.close(); finishWith(err.data.submission); return; }
+        showError(err.message || 'Could not save the diagram photo. Please try again.');
+        if (btn) { btn.disabled = false; btn.textContent = 'Use photo'; }
+      }
+    }
+
+    const modal = openModal({
+      title: `Capture diagram — Question ${q.position}`,
+      size: 'modal-md camera-modal',
+      body: `
+        <div class="camera-stage">
+          <video id="cam-video" class="camera-video" autoplay playsinline muted></video>
+          <img id="cam-shot" class="camera-shot" alt="Captured diagram preview" hidden>
+          <div class="camera-loading" id="cam-loading"><span class="spinner"></span><span id="cam-loading-text">Starting camera…</span></div>
+        </div>
+        <p class="camera-hint" id="cam-hint">Point your device camera at your hand-drawn diagram, then tap “Capture photo”.</p>
+        <div class="camera-error" id="cam-error" hidden></div>`,
+      onMount(ctl) {
+        modalEl = ctl.el;
+        modalActions = ctl.actionsEl;
+        setLiveActions();
+        const captureBtn = ctl.actionsEl.querySelector('[data-x="capture"]');
+        if (captureBtn) captureBtn.disabled = true;
+        startCamera();
+      },
+      onClose() {
+        closed = true;
+        stopStream(holder);
+      },
+    });
+    return modal;
+  }
+
+  async function removeDiagram(q) {
+    if (!active() || !st.diagrams.has(q.id)) return;
+    const btn = examRoot.querySelector(`[data-diagram-remove="${q.id}"]`);
+    if (btn) btn.disabled = true;
+    try {
+      await api('DELETE', `/api/student/submissions/${submissionId}/questions/${q.id}/diagram`);
+      st.diagrams.delete(q.id);
+      renderDiagram(q.id);
+      updateRailFor(q.id);
+      toast(`Diagram photo removed from question ${q.position}.`, 'success');
+    } catch (err) {
+      if (err.data && err.data.submission) { finishWith(err.data.submission); return; }
+      toast(err.message || 'Could not remove the diagram photo.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   /* ---------------------------------------------------------------- submit */
 
   function askSubmit() {
     if (!active() || st.submitting) return;
-    const answered = questions.filter((q) => (st.answers.get(q.id) ?? '').trim().length > 0).length;
+    const answered = questions.filter((q) => isAnswered(q.id)).length;
     const unanswered = questions.length - answered;
+    const missingDiagrams = questions.filter((q) => q.requires_diagram && !st.diagrams.has(q.id));
     openModal({
       title: 'Submit exam?',
       body: `
         <p class="modal-text">You have answered <b>${answered}</b> of <b>${questions.length}</b> question${questions.length === 1 ? '' : 's'}.${unanswered ? ` <b>${unanswered}</b> still ${unanswered === 1 ? 'has' : 'have'} no answer.` : ''}</p>
+        ${missingDiagrams.length ? `<p class="modal-text modal-warn">${icon('camera', 15)} Question${missingDiagrams.length === 1 ? '' : 's'} ${missingDiagrams.map((q) => q.position).join(', ')} still ${missingDiagrams.length === 1 ? 'has' : 'have'} no diagram photo — you can still go back and capture ${missingDiagrams.length === 1 ? 'it' : 'them'}.</p>` : ''}
         <p class="modal-text">Once you submit you can’t edit your answers or start this exam again. Time left: <b>${esc(fmtCountdown(st.deadlineMs - serverNow()))}</b>.</p>`,
       onMount(ctl) {
         ctl.setActions(`
@@ -605,7 +985,7 @@ function mountRoom(root, ctx, session) {
   function onBeforeUnload(e) {
     if (active()) {
       // The student may be reloading (allowed — the attempt resumes) or leaving.
-      // Mark the transition so the visibility/blur handlers don't count it.
+      // Mark the transition so the visibility/blur/fullscreen handlers don't count it.
       st.leaving = true;
       clearTimeout(pendingHiddenTimer);
       setTimeout(() => { st.leaving = false; }, 2500); // in case they cancel the prompt
@@ -634,6 +1014,22 @@ function mountRoom(root, ctx, session) {
     });
   });
 
+  questions.filter((q) => q.requires_diagram).forEach((q) => renderDiagram(q.id));
+
+  examRoot.addEventListener('click', (e) => {
+    const cap = e.target.closest('[data-diagram-capture]');
+    if (cap) {
+      const q = questions.find((x) => x.id === Number(cap.dataset.diagramCapture));
+      if (q) openCameraModal(q);
+      return;
+    }
+    const rem = e.target.closest('[data-diagram-remove]');
+    if (rem) {
+      const q = questions.find((x) => x.id === Number(rem.dataset.diagramRemove));
+      if (q) removeDiagram(q);
+    }
+  });
+
   $('#rail-grid').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-goto]');
     if (!btn) return;
@@ -655,7 +1051,24 @@ function mountRoom(root, ctx, session) {
   examRoot.addEventListener('dragstart', block);
   examRoot.addEventListener('paste', (e) => {
     e.preventDefault();
-    if (active()) reportViolation('paste_attempt');
+    reportPasteViolation();
+  });
+  // Mobile keyboards don't always fire `paste` — block paste/drop/suggestion
+  // insertions at the input-event level so the answer field only accepts typed characters.
+  examRoot.addEventListener('beforeinput', (e) => {
+    const t = e.target;
+    if (!t || !t.classList || !t.classList.contains('q-answer')) return;
+    if (!active()) return;
+    const type = e.inputType || '';
+    if (type === 'insertFromPaste' || type === 'insertFromDrop' || type === 'insertFromYank' || type === 'insertFromPasteAsQuotation') {
+      e.preventDefault();
+      reportPasteViolation();
+      return;
+    }
+    if (type === 'insertReplacementText') {
+      // Keyboard suggestion / autocorrect replacement — silently ignored.
+      e.preventDefault();
+    }
   });
   examRoot.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
@@ -667,6 +1080,8 @@ function mountRoom(root, ctx, session) {
   });
 
   document.addEventListener('visibilitychange', onVisibility);
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange);
   window.addEventListener('blur', onWindowBlur);
   window.addEventListener('focus', onWindowFocus);
   window.addEventListener('beforeunload', onBeforeUnload);
@@ -679,10 +1094,14 @@ function mountRoom(root, ctx, session) {
     clearTimeout(awayClearTimer);
     clearTimeout(pendingHiddenTimer);
     document.removeEventListener('visibilitychange', onVisibility);
+    document.removeEventListener('fullscreenchange', onFullscreenChange);
+    document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
     window.removeEventListener('blur', onWindowBlur);
     window.removeEventListener('focus', onWindowFocus);
     window.removeEventListener('beforeunload', onBeforeUnload);
     window.removeEventListener('pagehide', onPageHide);
+    hideFsGate();
+    if (fsElement()) exitFullscreenNow();
     flushOnLeave();
   }
   ctx.onCleanup(teardown);
@@ -691,4 +1110,5 @@ function mountRoom(root, ctx, session) {
   st.timers.push(setInterval(autosaveTick, AUTOSAVE_MS));
   updateClock();
   updateViolationHud();
+  initFullscreen();
 }

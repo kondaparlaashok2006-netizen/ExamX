@@ -24,19 +24,22 @@ ExamX is a self-contained online essay examination platform built with **Node.js
 
 | Role | Responsibility |
 |---|---|
-| 🟥 **Admin** | One administrator per college (separate usernames `admin`, `admin1`, `admin2` …) — creates and manages their own college's faculty accounts and monitors that college's activity. |
-| 🟩 **Faculty** | Manages students (including setting and changing each student's password), creates exams, reviews submissions, grades answers and releases results. |
-| 🟨 **Student** | Signs in with the password their faculty member gave them, takes assigned exams, submits answers and views results after release. |
+| 🟥 **Admin** | One administrator per branch (e.g. CSE, IT) at a college — creates and manages that branch's faculty accounts and keeps read-only oversight of their classes and exams. |
+| 🟩 **Faculty** | Lists the subjects and year/sections they teach (**Classes**), manages the shared student roster for those classes (including setting and changing each student's password), creates exams for their subject/class, reviews submissions (typed answers and captured diagram photos), grades answers — manually or in bulk with the grading assistant — and releases results. |
+| 🟨 **Student** | Signs in with the password their faculty member gave them, takes exams for their branch/year/section, writes answers, captures hand-drawn diagrams with the device camera when a question requires one, submits and views results after release. |
 
 ### Core platform principles
 
 - **Secure account setup:** no public registration and no preset/default passwords.
 - **One-time password creation for administrators and faculty:** each administrator/faculty account chooses its password on its first sign-in; the step cannot be reopened. Students receive a password from their faculty member, who can change it at any time.
-- **Separate colleges:** every administrator is independent — an administrator only sees and manages the faculty they created and those faculty's students and exams.
+- **Branch → year/section → students hierarchy:** administrators are branch-specific; faculty teach one or more subjects to one or more year/section classes; students belong to a branch + year + section **shared roster** (never duplicated) that every faculty member teaching that class can see and manage.
+- **Separate colleges and branches:** every administrator is independent, and a branch belongs to only one administrator — an administrator only sees and manages the faculty they created and those faculty's classes and exams.
 - **Server-authoritative exams:** exam windows, deadlines, timers, violation thresholds and auto-submission are controlled by the server.
-- **Persistent data:** PostgreSQL stores accounts, exams, answers, marks, sessions and integrity logs.
+- **Stronger exam-room lockdown:** fullscreen is enforced during an active attempt (leaving it is a violation), and paste/clipboard/keyboard-suggestion insertions are blocked on both desktop and mobile.
+- **Live diagram capture:** questions flagged as requiring a diagram open the device camera in the browser and attach the captured photo to that question's answer.
+- **Persistent data:** PostgreSQL stores accounts, classes, exams, answers, captured diagrams, marks, sessions and integrity logs.
 - **Class-wide result release:** faculty release all eligible results for an exam at once.
-- **Privacy-aware assistant:** the ExamX Assistant explains platform usage but does not disclose private records or provide exam answers.
+- **Privacy-aware assistant:** the ExamX Assistant explains platform usage but does not disclose private records or provide exam answers. Faculty also get a **grading assistant** that groups submissions against a model answer and proposes marks — nothing is finalized until the faculty member reviews and saves.
 
 > Every page displays the footer credit: **© ExamX — built by NIGHT**.
 
@@ -51,18 +54,19 @@ flowchart TB
     U --> F["🟩 Faculty Workspace"]
     U --> S["🟨 Student Workspace"]
 
-    A --> A1["Manage your college's faculty accounts"]
+    A --> A1["Manage your branch's faculty accounts"]
     A --> A2["Activate / deactivate faculty"]
-    A --> A3["College-wide read-only oversight"]
+    A --> A3["Branch read-only oversight of classes and exams"]
 
-    F --> F1["Manage students and their passwords"]
-    F --> F2["Create and publish exams"]
-    F --> F3["Review and grade submissions"]
+    F --> F0["List classes taught — subject + year/section"]
+    F --> F1["Shared class rosters and student passwords"]
+    F --> F2["Create and publish exams for your subject + class"]
+    F --> F3["Review answers, diagram photos and grade (or use the grading assistant)"]
     F --> F4["Release class results"]
 
-    S --> S1["View eligible exams"]
-    S --> S2["Start / resume one attempt"]
-    S --> S3["Write and autosave answers"]
+    S --> S1["View exams for your branch + year + section"]
+    S --> S2["Start / resume one attempt in enforced fullscreen"]
+    S --> S3["Write autosaved answers and capture diagram photos"]
     S --> S4["View released results"]
 ```
 
@@ -149,33 +153,56 @@ sequenceDiagram
 
 ### 🟥 Admin workspace
 
-- **One administrator per college, fully separate.** Each administrator signs in at `/admin/login` with their own username (`admin`, `admin1`, `admin2` …) and their own password.
-- The bootstrap `admin` account is created at boot. Additional administrators are added from the operator terminal with `npm run admin:create -- --username admin1 --name "Sunita Rao" --college "Sunrise Institute of Technology"` (see [Multiple administrators](#-multiple-administrators-one-per-college)). A new administrator starts with no password and chooses it at first sign-in.
-- An administrator only sees and manages the faculty **they created** — dashboards, stats, faculty list and oversight are all scoped to that administrator's college. Another administrator's faculty cannot be viewed, edited or deactivated (`404`).
+ExamX follows a **branch → faculty → year/section → students** hierarchy:
+
+```
+College
+ └── Branch (e.g. CSE, IT) ── one administrator per branch
+      ├── Faculty (fixed to their branch)
+      │    └── Classes taught: subject + year (1st–4th) + section
+      ├── Year / Section classes
+      │    └── Students (one shared roster per branch + year + section)
+      └── Exams (created by a faculty member for a subject + year/section they teach)
+```
+
+- **One administrator per branch, fully separate.** Each administrator signs in at `/admin/login` with their own username (`admin`, `admin1`, `admin2` …) and their own password.
+- The bootstrap `admin` account is created at boot without a branch. Additional administrators are added from the operator terminal with `npm run admin:create -- --username admin1 --name "Sunita Rao" --college "Sunrise Institute of Technology" --branch CSE` (see [Multiple administrators](#-multiple-administrators-one-per-branch)). A new administrator starts with no password and chooses it at first sign-in.
+- A **branch-scoped administrator** (e.g. branch `CSE`) creates faculty only in `CSE` — any other branch in the request is rejected (`400`). Faculty they create are fixed to that branch.
+- The branch-less bootstrap `admin` must choose a branch for every faculty account it creates; a branch already owned by another administrator is rejected (`409 BRANCH_TAKEN`).
+- An administrator only sees and manages the faculty **they created** — dashboards, stats, faculty list and oversight are scoped to that administrator's branch. Another administrator's faculty cannot be viewed, edited or deactivated (`404`).
 - Set the administrator password during the first sign-in.
-- Create faculty accounts using name and email; no password is assigned by Admin.
-- View faculty accounts and live counts of enrolled students and created exams.
+- Create faculty accounts using name, email and (for the bootstrap admin) branch; no password is assigned by Admin.
+- View each faculty member's branch, the **classes they teach** (subject + year/section), and live counts of enrolled students (shared-class students counted once) and created exams.
 - Deactivate or reactivate faculty accounts.
 - Deactivation immediately revokes the faculty member's active sessions and prevents first sign-in until reactivation.
-- View college-wide classes, exams, exam windows, question counts, submissions, violation totals and result-release status — only for the administrator's own college.
-- View student accounts created under each faculty member.
+- View branch-wide classes, exams, exam windows, question counts, submissions and result-release status — read-only for the administrator's own branch.
 - Admin oversight is **read-only** for exams: Admin cannot create, edit, close or grade exams.
 
 ### 🟩 Faculty workspace
 
-**Student management**
-- Create students with name, roll number, class/section and a **password the faculty member sets** (8–128 characters, required).
+**Classes (subjects + year/sections you teach)**
+- The **Classes** page lists what you teach: a subject, a year (`1st`–`4th`) and a section. Add as many subjects and year/sections as you need, and remove ones you no longer teach.
+- You are fixed to your branch (set by your administrator). The class label shown throughout the app is computed from it, e.g. `CSE · 2nd Year · A`.
+- Other faculty can teach different subjects to the same year/section — the class is shared, but each faculty member's exams are independent and belong only to their creator.
+- **Students can only be added to a year/section you teach**, and **exams can only be created for a subject you teach to that year/section**. Both routes return a clear field error telling you to add the class first.
+
+**Student management (shared class roster)**
+- Students belong to a **branch + year + section**, not to one faculty member. Every faculty member teaching that year/section sees and manages the **same roster** — students are never duplicated across faculty.
+- Create students with name, roll number, year/section (one of your classes), email and a **password the faculty member sets** (8–128 characters, required).
+- The roll number must be unique within the class (case-insensitive, checked against the shared roster) — a duplicate returns `409 ROLL_TAKEN`.
 - Add an email address; if omitted, it is auto-derived from the roll number.
-- Edit, deactivate and reactivate student accounts.
-- **The faculty member keeps each student's password**: it is stored hashed and can never be viewed, but the owning faculty member can change it any time with the **Password** action on the Students page. Changing it signs the student out and the old password stops working immediately.
+- Edit, deactivate and reactivate student accounts; editing can move a student to another year/section you teach.
+- **Faculty keep each student's password**: it is stored hashed and can never be viewed, but any faculty member teaching the student's class can change it any time with the **Password** action on the Students page. Changing it signs the student out and the old password stops working immediately.
 - Students never go through first sign-in: they sign in directly with the password their faculty member gave them.
 - Deactivation revokes active student sessions.
 
 **Exam creation and management**
-- Set exam title, subject, class/section, start time, end time and duration.
+- Set exam title, subject, year/section (chosen from the classes you teach), start time, end time and duration.
 - Configure a violation threshold (default: `3`).
 - Add any number of essay questions and define maximum marks for each.
-- Choose a class/section already taught or enter a new one.
+- Flag any question as **“Requires a diagram photo”** — the student must capture a hand-drawn diagram with their device camera and attach it to that answer.
+- Optionally write a **model / correct answer** per question. It is private to faculty (never included in any student response) and is used by the grading assistant.
+- Students in the same branch + year + section see all published exams for that class from any faculty member; each faculty member's exams have their own window, duration and violation threshold.
 
 **Exam lifecycle**
 
@@ -194,9 +221,13 @@ flowchart LR
 
 **Submission review and grading**
 - Review each submission's student, status, submission time, violation count and grading progress.
-- Inspect complete answers and timestamped violation logs.
+- Inspect complete answers and timestamped violation logs (tab switches, app switches, paste attempts and fullscreen exits).
+- For questions that require a diagram, the student's captured photo is shown **next to the question** when grading (click to open full size); a missing photo is flagged.
+- Your optional model / correct answer is available as a collapsible reference on the grading page (never shown to students).
 - Award marks per question, within the configured maximum, rounded to two decimal places.
 - Add an optional faculty comment to each answer.
+- **Grading assistant (bulk, answer-key based):** open the ExamX Assistant and ask to grade submissions (or click the suggestion **“Grade all submissions with the grading assistant”**). Pick one of your exams and a question, paste or type the model / correct answer, and ask the assistant to grade all submissions. It clusters similar answers into groups (e.g. “5 students answered within this range/approach”), lists each group's shared key points, and proposes a suggested mark per group and per student. **Nothing is saved automatically** — you review the groups, adjust any mark, and click **Save marks** to write them. Saving again replaces the previous suggestions. Only your own unreleased exams can be graded this way.
+- The grading assistant runs fully offline with a deterministic keyword-overlap similarity score and greedy grouping — it is a heuristic aid, not a language model. Always review suggested marks before saving.
 - Grading becomes locked after results are released.
 
 **Result release conditions**
@@ -212,11 +243,11 @@ Results and comments become visible to all students of that exam at once. Releas
 
 ### 🟨 Student workspace
 
-- View only non-draft exams created by the student's own faculty member for their class/section.
+- View only non-draft, published exams for the student's own **branch + year + section** — including exams created by any faculty member who teaches that class.
 - Exam status is shown as **Open now**, **Not yet open** or **Closed**.
 - One attempt is allowed per exam.
-- Reloading or reopening the page resumes the same in-progress attempt with saved answers and the original deadline.
-- View results only after faculty release.
+- Reloading or reopening the page resumes the same in-progress attempt with saved answers (including captured diagram photos) and the original deadline.
+- View results only after faculty release, including marks, faculty comments and any diagram photo captured for a question.
 
 ### 🧪 Student exam flow
 
@@ -241,14 +272,16 @@ flowchart TD
 - Countdown is synchronized with server time using the `X-Server-Time` response header.
 - Answers autosave approximately every 20 seconds and on submit/page leave using `keepalive` fetch.
 - A heartbeat keeps the attempt alive even when the student has not edited an answer.
-- Copy, cut, paste, right-click and drag-and-drop are disabled in the answer area.
-- Paste attempts are logged as violations.
+- **Fullscreen is enforced on desktop and mobile** while an attempt is active: the room requests fullscreen on start/resume, and without fullscreen a blocking gate asks the student to re-enter. Leaving fullscreen is logged as a **`fullscreen_exit` violation** (just like a tab/app switch) and the student is immediately re-prompted to return. When a browser genuinely cannot do fullscreen (for example iPhone Safari or an embedded webview), the exam continues without the fullscreen gate.
+- **Copy, cut, paste, right-click and drag-and-drop are disabled in the student answer area only** — faculty, Admin and the rest of the app are unaffected, so faculty can freely copy and paste when writing exam questions and model answers.
+- Paste attempts are logged as violations. On mobile keyboards (which do not always fire a `paste` event) paste/drop/yank insertions are cancelled and logged at the `beforeinput` level, and keyboard-suggestion / autocorrect replacements (`insertReplacementText`) are silently ignored — the answer field only accepts typed characters. The textareas also disable autocomplete, autocorrect, autocapitalize and spellcheck.
+- **Diagram photo capture:** for any question flagged “Diagram photo required”, the student taps **Capture diagram**, which opens the device camera live in the browser (`getUserMedia`, rear camera preferred). They align their hand-drawn diagram and capture a photo; the image is downscaled to at most 1280 px as JPEG, previewed, and attached to that question's answer with **Use photo** (with Retake / Remove). Attached photos are stored in `submission_answers.diagram_image` alongside typed text. Camera access requires HTTPS (or localhost); if the camera is unavailable or blocked, a clear error explains what to allow.
 - Tab switches and loss of window focus are logged with timestamps.
 - Reloading or closing the page does not count as a violation; the attempt resumes.
 - Reaching the violation threshold immediately auto-submits the attempt.
 - Auto-submit also occurs when the personal timer expires or the exam window closes, whichever comes first.
 - The server sweeps overdue attempts on every API request, so a closed browser does not prevent server-side auto-submission.
-- Manual submission requires confirmation.
+- Manual submission requires confirmation and warns if a required diagram photo is still missing.
 
 ### 🔔 Exam notifications
 
@@ -273,16 +306,22 @@ A small floating help chat is available to **students and faculty**. It is not s
 
 The assistant can explain:
 - Signing in and setting a first-time password.
-- Starting or resuming an exam.
-- Autosave, timers, violations and auto-submission.
+- Starting or resuming an exam, and capturing a diagram photo.
+- Autosave, timers, violations (including fullscreen exits and mobile paste blocking) and auto-submission.
 - Submitting answers and viewing released results.
-- Creating, publishing and closing exams.
-- Adding students, grading and releasing results.
+- Classes, creating, publishing and closing exams.
+- Adding students to shared class rosters, grading (including the grading assistant) and releasing results.
 - Platform navigation.
+
+**Grading assistant (faculty only)**
+- In the faculty assistant, a grading request (for example **“Grade all submissions with the grading assistant”**) opens a structured picker: your unreleased exams with submitted attempts → a question → a model / correct answer editor → a review screen of grouped suggestions.
+- **Never auto-finalizes:** proposed marks are shown prefilled and editable per student; marks are written only when the faculty member clicks **Save marks**. The model answer is stored privately on the question and is never sent to students.
+- Runs fully offline with deterministic keyword-overlap scoring and greedy grouping (no external model calls).
+- Student accounts cannot reach the grading flow (structured grading calls return `403`), and the student chat keeps all its existing privacy/exam-help restrictions.
 
 **Assistant boundaries**
 - Uses a fixed offline knowledge base and deterministic intent matching.
-- Does not receive a database handle or user records.
+- Does not receive a database handle or user records for general chat.
 - Refuses requests for other users' answers, marks, passwords or private information.
 - Refuses exam answers, essay writing and subject tutoring.
 - Declines every chat request while a student has an active exam attempt.
@@ -316,8 +355,8 @@ There is **no public sign-up** and **no preset or default password** anywhere in
 
 | Account | Created by | First sign-in identifier | Password |
 |---|---|---|---|
-| Admin | Bootstrap `admin` created at boot; `admin1`, `admin2` … added by the operator with `npm run admin:create -- --username <name>` | Their own username | Chosen at first sign-in (one-time setup) |
-| Faculty | Admin | Email | Chosen at first sign-in (one-time setup) |
+| Admin | Bootstrap `admin` created at boot; `admin1`, `admin2` … added by the operator with `npm run admin:create -- --username <name> --branch <branch>` | Their own username | Chosen at first sign-in (one-time setup) |
+| Faculty | Admin (branch-scoped admins create only their own branch's faculty) | Email | Chosen at first sign-in (one-time setup) |
 | Student | Faculty | Email or roll number | Set by the faculty member when the student is created; can be changed any time |
 
 ### One-time password setup (administrators and faculty)
@@ -354,34 +393,37 @@ Rules (one-time setup applies to administrator and faculty accounts):
 
 ---
 
-## 🏫 Multiple administrators (one per college)
+## 🏫 Multiple administrators (one per branch)
 
-ExamX supports **any number of completely separate administrators**, one per college:
+ExamX supports **any number of completely separate administrators, one per branch** (for example CSE and IT at the same college):
 
-| Administrator | Username | College (optional) | Password |
-|---|---|---|---|
-| Bootstrap | `admin` | — | Chosen at first sign-in |
-| College A | `admin1` | e.g. `Sunrise Institute of Technology` | Chosen at first sign-in |
-| College B | `admin2` | e.g. `Greenwood College` | Chosen at first sign-in |
+| Administrator | Username | College (optional) | Branch | Password |
+|---|---|---|---|---|
+| Bootstrap | `admin` | — | — (chooses a branch when creating faculty) | Chosen at first sign-in |
+| CSE administrator | `admin1` | e.g. `Sunrise Institute of Technology` | `CSE` | Chosen at first sign-in |
+| IT administrator | `admin2` | e.g. `Greenwood College` | `IT` | Chosen at first sign-in |
 
 Create an administrator from the operator terminal (the machine with database access):
 
 ```bash
 # Local database (data/pgdata)
-npm run admin:create -- --username admin1 --name "Sunita Rao" --college "Sunrise Institute of Technology"
+npm run admin:create -- --username admin1 --name "Sunita Rao" --college "Sunrise Institute of Technology" --branch CSE
 
 # Managed PostgreSQL (any deployment — local shell or Vercel CLI)
-DATABASE_URL='postgres://…' npm run admin:create -- --username admin1 --name "Sunita Rao" --college "Sunrise Institute of Technology"
+DATABASE_URL='postgres://…' npm run admin:create -- --username admin1 --name "Sunita Rao" --college "Sunrise Institute of Technology" --branch CSE
 ```
 
-The command prints the new administrator's username and tells you the password is not set yet — the first sign-in at `/admin/login` chooses it (exactly like the bootstrap `admin`).
+The command prints the new administrator's username and branch and tells you the password is not set yet — the first sign-in at `/admin/login` chooses it (exactly like the bootstrap `admin`).
 
 How separation works:
-- Each faculty account records the administrator who created it (`faculty.created_by_admin_id`). Students and exams belong to a faculty member, so they automatically belong to that college.
-- An administrator's dashboard, stats, faculty list, oversight page and `PATCH /api/admin/faculty/:id` only ever touch faculty with `created_by_admin_id = <that administrator>`. Another administrator's faculty returns `404` and is never counted or listed.
-- The admin workspace header shows the college name (`Administration · <college>`) and `@username · <college>` in the sidebar.
+- Each administrator has an optional `branch`. **A branch can belong to only one administrator** (unique, case-insensitive); creating another administrator or faculty account for an owned branch is refused (`409 BRANCH_TAKEN`).
+- A branch-scoped administrator only creates faculty in their own branch (a different `branch` in the request is rejected with `400`), and those faculty are fixed to that branch.
+- The branch-less bootstrap `admin` must name a branch for every faculty account it creates.
+- Each faculty account records the administrator who created it (`faculty.created_by_admin_id`). An administrator's dashboard, stats, faculty list, oversight page and `PATCH /api/admin/faculty/:id` only ever touch faculty with `created_by_admin_id = <that administrator>`. Another administrator's faculty returns `404` and is never counted or listed.
+- The admin workspace header shows the branch (and college when set), e.g. `Administration · CSE branch · Sunrise Institute of Technology`, and `@admin1 · CSE branch · Sunrise Institute of Technology` in the sidebar.
 - There is no in-app screen for creating administrators — administrators never see or manage each other. Adding an administrator is an operator action.
-- Login emails stay globally unique across all colleges/faculty/students so sign-in is unambiguous.
+- Login emails stay globally unique across all branches/faculty/students so sign-in is unambiguous.
+- Teaching assignments (`faculty_assignments`) record what each faculty member teaches: branch, year (1–4), section and subject. Faculty manage these themselves on their **Classes** page; administrators see them read-only in the faculty list and oversight.
 
 ---
 
@@ -397,12 +439,13 @@ DATABASE_URL='postgres://…' npm run seed:demo        # any managed PostgreSQL 
 
 | Role | Name | Username / identifier | Password |
 |---|---|---|---|
-| Admin | Sunita Rao — Sunrise Institute of Technology | `admin1` | `Admin1@ExamX` |
-| Faculty | Dr. Meera Krishnan | `meera.krishnan@sunrise.edu` | `Faculty1@ExamX` |
+| Admin | Sunita Rao — Sunrise Institute of Technology · **CSE** branch | `admin1` | `Admin1@ExamX` |
+| Faculty | Dr. Meera Krishnan — Computer Science | `meera.krishnan@sunrise.edu` | `Faculty1@ExamX` |
+| Faculty | Dr. Rajesh Verma — Data Structures | `rajesh.verma@sunrise.edu` | `Faculty2@ExamX` |
 | Student | Aarav Sharma (`CS23-014`) | `aarav.sharma@sunrise.edu` or roll `CS23-014` | `Student1@ExamX` |
 | Student | Sita Reddy (`CS23-015`) | `sita.reddy@sunrise.edu` or roll `CS23-015` | `Student2@ExamX` |
 
-It also creates section `CS-301` and the live exam **CS301 · Midterm Essay** (Computer Science, 45 minutes, 2 essay questions) so the full student flow works immediately. The same sample college is seeded on the live site https://examx-mu.vercel.app.
+It also creates the shared class **CSE · 2nd Year · A** with both faculty teaching their subjects to it (so both see the same two-student roster), and the live exam **CS301 · Midterm Essay** (Computer Science, 45 minutes, 2 essay questions — Q1 requires a diagram photo and has a model answer for the grading assistant) so the full student and grading flows work immediately. The same sample college is seeded on the live site https://examx-mu.vercel.app.
 
 ---
 
@@ -421,7 +464,7 @@ It also creates section `CS-301` and the live exam **CS301 · Midterm Essay** (C
 npm install
 
 # 2. (Optional) Seed a sample college with demo logins
-#    admin1 / Admin1@ExamX, faculty, two students and a live exam
+#    admin1 / Admin1@ExamX, two faculty, shared class CSE · 2nd Year · A, two students and a live exam
 npm run seed:demo
 
 # 3. Start ExamX
@@ -441,12 +484,12 @@ When `DATABASE_URL` is not configured, local data is stored in `data/pgdata`. De
 |---|---|
 | `npm start` | Starts `node server.js`. |
 | `npm run dev` | Starts with `node --watch server.js`. |
-| `npm run admin:create -- --username admin1 [--name …] [--college …]` | Adds a separate administrator (one per college); first sign-in sets the password. |
+| `npm run admin:create -- --username admin1 --branch CSE [--name …] [--college …]` | Adds a separate administrator for a branch (one administrator per branch); `--branch` is required; first sign-in sets the password. |
 | `npm run admin:reset [-- --username admin1]` | Rotates the password of an administrator (default `admin`) and signs that administrator's sessions out. |
-| `npm run seed:demo` | Seeds one sample college (admin1, faculty, two students, live exam) — idempotent; used for demos. |
+| `npm run seed:demo` | Seeds one sample college (admin1, two faculty, shared class CSE · 2nd Year · A, two students, live exam with diagram Q1 and model answer) — idempotent; upgrades legacy demo rows. |
 | `npm run db:import` | Imports an older ExamX 1.0 SQLite database into PostgreSQL. |
-| `npm test` | Runs the API/integration test suite (44 tests). |
-| `npm run test:e2e` | Runs the Playwright + Microsoft Edge browser walkthrough (38 steps). |
+| `npm test` | Runs the API/integration test suite (50 tests). |
+| `npm run test:e2e` | Runs the Playwright + Microsoft Edge browser walkthrough (43 steps). |
 
 The E2E test resolves Playwright through Node module resolution and launches installed Microsoft Edge using `channel: 'msedge'`. Playwright must be available to the project or globally; it is not added as a project dependency by this command.
 
@@ -525,25 +568,28 @@ All IDs use `SERIAL`. Datetimes are stored as ISO-8601 UTC strings. Email unique
 
 | Table | Purpose |
 |---|---|
-| `admins` | Administrator `username` (unique, e.g. `admin`, `admin1`, `admin2` — one per college), name, optional email, optional `college` name, password hash and password-set timestamp. |
-| `faculty` | Faculty identity, email, password state, active status and creating admin (`created_by_admin_id` — the college they belong to). |
-| `students` | Faculty ownership, name, roll number, email, password hash set by the faculty member, class/section and active status. |
-| `exams` | Exam details, schedule, duration, violation threshold, lifecycle status and release timestamps. |
-| `exam_questions` | Question text, order and maximum marks. |
+| `admins` | Administrator `username` (unique), name, optional email, optional `college`, optional `branch` (one administrator per branch), password hash and password-set timestamp. |
+| `faculty` | Faculty identity, email, **branch** (fixed at creation), password state, active status and creating admin (`created_by_admin_id`). |
+| `faculty_assignments` | The classes a faculty member teaches: `(faculty_id, branch, year 1–4, section, subject)`. |
+| `students` | Shared class roster: `branch`, `year`, `section`, display label `class_section`, name, roll number, email, password hash set by faculty, active status and the faculty member who added them (`faculty_id`, creator only — not an owner). |
+| `exams` | Exam details, `subject`, `branch`, `year`, `section`, display label `class_section`, schedule, duration, violation threshold, lifecycle status, owning faculty (`faculty_id`) and release timestamps. |
+| `exam_questions` | Question text, order, maximum marks, `requires_diagram` flag and optional `model_answer` (faculty-only). |
 | `exam_submissions` | One attempt per student/exam, deadline, status, submission details and violation count. |
-| `submission_answers` | Student answers, awarded marks, faculty comments and update time. |
-| `violation_log` | Timestamped `tab_switch`, `window_blur` and `paste_attempt` records. |
+| `submission_answers` | Student answer text, captured `diagram_image` (data URL) + timestamp, awarded marks, faculty comments and update time. |
+| `violation_log` | Timestamped `tab_switch`, `window_blur`, `paste_attempt` and `fullscreen_exit` records. |
 | `student_notifications` | Exam-started and ending-soon alerts, unique per student/exam/type. |
 | `sessions` | Hashed session token, user type, user ID, creation and expiry timestamps. |
 
 Additional database rules:
-- Student roll numbers are unique within a faculty member.
+- Students are identified by their class: **branch + year + section**. Roll numbers are unique within a class (case-insensitive, enforced by the API against the shared roster). Moving a student to another class checks uniqueness there.
+- Students are never duplicated per faculty member — every faculty member teaching that branch/year/section reads and manages the same rows.
 - Faculty and student emails are globally unique, case-insensitively.
+- A branch belongs to at most one administrator (partial unique index on `lower(branch)` where non-empty).
 - Administrators are separate: an administrator's faculty is everything with `faculty.created_by_admin_id = admins.id`.
-- Deleting a draft exam cascades to its questions.
+- Deleting a draft exam cascades to its questions; deleting a faculty row cascades its assignments.
 - Submissions and answers cascade with their parent rows.
 - Notification rows cascade with their student and exam.
-- Existing databases are upgraded at boot using idempotent migrations.
+- Existing databases are upgraded at boot using idempotent migrations (`ADD COLUMN IF NOT EXISTS`, nullable legacy columns, legacy backfill of branch/year/section and assignments for old demo data).
 
 ---
 
@@ -574,34 +620,35 @@ ExamX/
 │       └── views/               # Role pages, exam room and results
 │
 ├── scripts/
-│   ├── create-admin.js          # Add a separate administrator (one per college)
+│   ├── create-admin.js          # Add a branch administrator (one per branch, --branch required)
 │   ├── reset-admin.js           # Administrator password recovery (--username)
-│   ├── seed-demo.js             # Sample college for demos (idempotent)
+│   ├── seed-demo.js             # Sample college for demos (idempotent, upgrades legacy demo rows)
 │   └── import-sqlite.js         # SQLite to PostgreSQL import
 │
 ├── src/
 │   ├── app.js                   # Request pipeline and security checks
 │   ├── http.js                  # Router, body and cookie parsing
-│   ├── auth.js                  # Sessions and role authentication
+│   ├── auth.js                  # Sessions, role authentication and class helpers
 │   ├── crypto.js                # scrypt and token utilities
-│   ├── db.js                    # Schema, migrations and DB selection
+│   ├── db.js                    # Schema, migrations, legacy backfill and DB selection
 │   ├── db-bridge.js             # Main-thread database bridge
 │   ├── db-worker.js             # PostgreSQL / PGlite worker
 │   ├── assistant.js              # Offline assistant knowledge base
-│   ├── exams.js                 # Exam lifecycle and deadline sweeps
+│   ├── gradingAssistant.js      # Offline grouping + suggested marks for the grading assistant
+│   ├── exams.js                 # Exam lifecycle, questions, sessions and deadline sweeps
 │   ├── users.js                 # User uniqueness helpers
 │   ├── util.js                  # Validation and shared utilities
 │   ├── static.js                # Static files and SPA fallback
 │   └── routes/
 │       ├── auth.js              # Login, logout and current user
-│       ├── admin.js             # College-scoped faculty administration (own admin only)
-│       ├── faculty.js           # Students (faculty-set passwords) and password changes, exams and grading
-│       ├── student.js           # Attempts, answers and results
-│       └── assistant.js         # Assistant API
+│       ├── admin.js             # Branch-scoped faculty administration (own admin only)
+│       ├── faculty.js           # Classes, shared student roster, passwords, exams and grading
+│       ├── student.js           # Attempts, answers, diagram photos and results
+│       └── assistant.js         # Assistant API + faculty grading assistant flow
 │
 ├── tests/
-│   ├── api.test.js              # 44 API/integration tests
-│   ├── browser.e2e.mjs          # 38-step browser walkthrough
+│   ├── api.test.js              # 50 API/integration tests
+│   ├── browser.e2e.mjs          # 43-step browser walkthrough
 │   └── screenshots/             # Generated E2E screenshots
 │
 ├── data/                        # Local database (git-ignored)
@@ -773,9 +820,13 @@ Open ports **80 and 443** in the firewall. Keep the application port `3000` boun
 | Sessions | Random 256-bit tokens; only SHA-256 token hashes are stored in PostgreSQL. |
 | Cookies | `HttpOnly`, `SameSite=Lax`, 24-hour expiry and optional `Secure`. |
 | Role access | Server-side `requireRole('admin' | 'faculty' | 'student')`. |
-| Faculty ownership | Faculty routes verify ownership of the student/exam being accessed; student passwords can only be changed by the owning faculty member. |
-| College separation | Admin routes are scoped to the signed-in administrator (`faculty.created_by_admin_id = ctx.user.id`); another administrator's faculty is `404`. |
-| Student passwords | Set by the owning faculty member (8–128 chars, salted scrypt hash, never returned); changing one revokes the student's sessions. |
+| Faculty ownership | Faculty routes verify ownership of the exam being accessed; a student can be managed by any faculty member who teaches that student's branch + year + section (shared roster). |
+| College & branch separation | Admin routes are scoped to the signed-in administrator (`faculty.created_by_admin_id = ctx.user.id`); another administrator's faculty is `404`. Branch-scoped administrators can only create faculty in their own branch, and a branch belongs to only one administrator (`409 BRANCH_TAKEN`). |
+| Student passwords | Set by faculty who teach the student's class (8–128 chars, salted scrypt hash, never returned); changing one revokes the student's sessions. |
+| Shared roster integrity | Roll numbers are unique per branch + year + section (`409 ROLL_TAKEN`); students are never duplicated per faculty member. |
+| Model answers | Stored on `exam_questions.model_answer`; `examQuestions()` for student sessions never selects it — only owning-faculty endpoints return it. |
+| Diagram photos | Validated as JPEG/PNG/WebP data URLs (max 4,000,000 chars), accepted only for questions flagged `requires_diagram` during an in-progress attempt, and locked on submit. |
+| Grading assistant | Faculty-only: structured grading calls from students return `403`; another faculty member's exam returns `404`; released exams return `409 RESULTS_RELEASED`; marks are written only by an explicit `apply` action.
 | Login protection | In-memory rate limit: 8 failures per 10 minutes per role, identifier and IP. |
 | Origin checks | Mutating requests with a foreign `Origin` are rejected with `403 BAD_ORIGIN`. |
 | Browser headers | CSP, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: same-origin`. |
@@ -813,23 +864,32 @@ The browser displays the countdown, but the server decides whether an attempt is
 | Resume | An in-progress attempt returns the same saved answers and deadline. |
 | Tab switch | `document.hidden`, debounced by 300 ms. |
 | Window focus loss | `window_blur`, debounced by 260 ms. |
-| Paste | Blocked and logged as a violation. |
-| Copy / cut / right-click / drop | Blocked, but not counted as violations. |
+| Fullscreen exit | Leaving fullscreen during an active attempt logs `fullscreen_exit` (once per exit, re-armed after re-entering) and shows the blocking re-enter-fullscreen gate. Counts toward the violation threshold. Where the browser has no Fullscreen API, the gate is skipped gracefully. |
+| Paste | Blocked and logged as a violation — via the `paste` event, and also via `beforeinput` for mobile keyboards (`insertFromPaste`, `insertFromDrop`, `insertFromYank`, `insertFromPasteAsQuotation`), deduplicated within 700 ms. |
+| Keyboard suggestions | `insertReplacementText` insertions (autocorrect/suggestions) are cancelled silently (not a violation); answer textareas also set `autocomplete=off autocorrect=off autocapitalize=off spellcheck=false`. |
+| Copy / cut / right-click / drop | Blocked in the student exam room only, not counted as violations. Faculty and the rest of the app keep normal copy/paste. |
+| Diagram photos | Only for questions with `requires_diagram`; stored per question alongside text; max 4,000,000-character JPEG/PNG/WebP data URL; removed with `DELETE …/diagram`; locked after submit; included in results after release. |
 | Violation threshold | Reaching the configured threshold auto-submits the attempt. |
 | Result release | Requires closed exam, at least one submission, no in-progress attempt and all answers marked. |
 | After release | Grading is locked and release cannot be undone. |
 | No attempt | A student who never attempted an exam sees no result and does not block release. |
-| Exam visibility | Only non-draft exams belonging to the student's faculty and class/section are visible. |
+| Exam visibility | Only non-draft exams matching the student's branch + year + section are visible — from any faculty member teaching that class. |
+| Faculty scope | A faculty member creates exams only for a subject they teach to that year/section, and adds students only to a year/section they teach. |
+| Grading assistant | Proposals never write marks; only the explicit `apply` action (after faculty review) saves marks, and only on the faculty member's own unreleased exam. |
 
 ### Validation limits
 
-- Marks: `0` to the question's `max_marks`, rounded to two decimal places.
+- Marks: `0` to the question's `max_marks`, rounded to two decimal places; grading assistant applies use the same range.
 - Faculty comments: maximum 2,000 characters.
 - Answers: maximum 50,000 characters.
+- Model answers: maximum 20,000 characters (optional).
 - Passwords (first sign-in and student passwords): 8–128 characters. A student's password is required when the faculty member creates the student.
-- Student passwords are set/reset by the owning faculty member (`PUT /api/faculty/students/:id/password`); they can never be viewed.
+- Student passwords can be set/reset by any faculty member teaching the student's class (`PUT /api/faculty/students/:id/password`); they can never be viewed.
 - Emails: valid format and globally unique, case-insensitively.
 - Violation threshold: at least `1`.
+- Year: integer `1`–`4` (1st–4th Year). Section: 1–20 characters (letters, digits, dots, dashes, underscores), stored uppercase.
+- Faculty assignment subject: 1–80 characters; duplicate subject + year + section for the same faculty is `409 ASSIGNMENT_EXISTS`.
+- Diagram photo data URL: maximum 4,000,000 characters (~3 MB image), JPEG/PNG/WebP only.
 
 ---
 
@@ -847,12 +907,12 @@ npm run test:e2e
 
 | Suite | Scope |
 |---|---|
-| API/integration | 44 tests using an in-memory PostgreSQL/PGlite instance and an injectable clock. |
-| Browser E2E | 38-step walkthrough using Playwright and Microsoft Edge. |
+| API/integration | 50 tests using an in-memory PostgreSQL/PGlite instance and an injectable clock. |
+| Browser E2E | 43-step walkthrough using Playwright and Microsoft Edge (fake camera device for diagram capture). |
 
-The API suite covers authentication, first-sign-in rules for administrators and faculty, separate administrators one per college (scoped dashboards/stats/oversight, 404 across colleges, `scripts/create-admin.js` CLI), faculty-managed student passwords (required at creation, hashed, changed via `PUT …/password` with session revocation), the demo seed (`scripts/seed-demo.js`), role protection, account management, exam lifecycle, one-attempt behaviour, answer autosave, violations, auto-submission, grading, release blockers, notifications, assistant restrictions, Vercel request handling and PostgreSQL schema availability.
+The API suite covers authentication, first-sign-in rules for administrators and faculty, separate administrators one per branch (branch-scoped faculty creation, `BRANCH_TAKEN`, scoped dashboards/stats/oversight, 404 across administrators, `scripts/create-admin.js --branch` CLI), the branch → year/section → student hierarchy (faculty Classes CRUD, assignment gating for students and exams, shared cross-faculty roster with `ROLL_TAKEN`, independent exams for the same class), faculty-managed student passwords, diagram upload/session/faculty-detail/result flow and `model_answer` privacy, `fullscreen_exit` violations, the grading assistant (intent → select → propose → review groups → explicit apply; nothing saved before apply; student 403; other faculty 404; released 409), the demo seed (`scripts/seed-demo.js` with two faculty, shared class, diagram Q1 and model answer, legacy upgrade), role protection, exam lifecycle, one-attempt behaviour, autosave, violations, auto-submission, grading, release blockers, notifications, assistant restrictions, Vercel request handling and PostgreSQL schema availability.
 
-The browser E2E walkthrough covers the complete Admin → Faculty → Student journey, including account setup, faculty setting and changing student passwords, exam creation, student attempts, integrity events, grading, result release, a second administrator seeing a separate college, assistant privacy checks, role guards, footer credit and fresh-deployment behaviour.
+The browser E2E walkthrough covers the complete Admin → Faculty → Student journey, including branch-aware account setup, the Classes page, shared-roster student creation, faculty setting and changing student passwords, exam creation with a diagram/model-answer question, enforced fullscreen and fullscreen-exit violations, diagram camera capture, mobile paste/suggestion input blocking, diagram photo display during grading, the grading assistant review/save flow, student attempts, integrity events, manual grading, result release, a second branch administrator, assistant privacy checks, role guards, footer credit and fresh-deployment behaviour.
 
 Additional development checks documented for the project include:
 - Managed PostgreSQL driver path exercised against a PostgreSQL wire-protocol server (`pglite-server`).
@@ -871,7 +931,7 @@ Additional development checks documented for the project include:
 | Vercel routing and function config | `vercel.json` |
 | Backend and API | `src/` |
 | Frontend | `public/` |
-| Add a college administrator | `scripts/create-admin.js` (`npm run admin:create`) |
+| Add a branch administrator | `scripts/create-admin.js` (`npm run admin:create -- --username … --branch …`) |
 | Administrator password recovery | `scripts/reset-admin.js` (`npm run admin:reset -- [--username …]`) |
 | Sample demo college | `scripts/seed-demo.js` (`npm run seed:demo`) |
 | SQLite import | `scripts/import-sqlite.js` |
@@ -882,7 +942,7 @@ Additional development checks documented for the project include:
 | Browser E2E | `tests/browser.e2e.mjs` |
 | Database data | `data/` (local only; git-ignored) |
 
-There are no file uploads or other external services in the documented application. The `data/` directory and `.env`-style runtime state are excluded from Git.
+There are no multipart file uploads or external services in the application: diagram photos are captured in-browser from the device camera and stored as data URLs in PostgreSQL. The `data/` directory and `.env`-style runtime state are excluded from Git.
 
 ---
 

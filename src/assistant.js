@@ -61,14 +61,14 @@ const TOPICS = [
     roles: ['student', 'faculty'],
     match: /^(help|what can you (do|answer|help with)|options|topics|menu|start)\b/i,
     reply: (u) => (u && u.role === 'faculty'
-      ? `I can answer questions about using ExamX as faculty:\n• Creating, publishing and closing exams\n• Adding students and managing their accounts\n• Reviewing violations and auto-submitted attempts\n• Grading answers and releasing results\n• Navigation and signing in\n\nI can’t share another person’s answers, marks or private data, and I can’t help with exam content or answers.`
-      : `I can answer questions about using ExamX as a student:\n• Starting or resuming an exam\n• Autosave and the countdown timer\n• Violations and auto-submission\n• Submitting your exam\n• Where and when results appear\n• Signing in and choosing your password\n\nI can’t share anyone else’s answers, marks or private data, and I can’t help with exam content or give you answers — especially not while an exam is in progress.`),
+      ? `I can answer questions about using ExamX as faculty:\n• Creating, publishing and closing exams\n• Adding your classes (subject + year + section) and the shared student roster\n• Managing student accounts and their passwords\n• Reviewing violations and auto-submitted attempts\n• Grading answers — including the grading assistant that proposes marks for all submissions from a model answer\n• Releasing results\n• Navigation and signing in\n\nI can’t share another person’s private data, and I can’t help with exam content or write exam answers for you.`
+      : `I can answer questions about using ExamX as a student:\n• Starting or resuming an exam\n• Autosave, fullscreen and the countdown timer\n• Violations and auto-submission\n• Capturing a photo for diagram questions\n• Submitting your exam\n• Where and when results appear\n• Signing in and choosing your password\n\nI can’t share anyone else’s answers, marks or private data, and I can’t help with exam content or give you answers — especially not while an exam is in progress.`),
   },
   {
     id: 'privacy',
     roles: ['student', 'faculty'],
     match: /\b(privacy|private|confidential|security|data protection|who can see|can you see|do you store|gdpr)\b/i,
-    reply: () => `ExamX keeps every account’s data private:\n• Students only ever see their own exams, answers, marks and feedback.\n• Faculty only see students and submissions in their own class.\n• The administrator has read-only oversight of classes and exams — not student answers or grades.\n• Passwords are stored only as salted hashes and can never be read back.\n\nI’m a fixed help guide: I have no access to any answers, marks, violations or account records — mine or anyone else’s — so I can’t reveal another user’s data.`,
+    reply: () => `ExamX keeps every account’s data private:\n• Students only ever see their own exams, answers, marks and feedback.\n• Faculty only see their own exams and the classes they teach (and the shared class roster of students for those classes).\n• The administrator has read-only oversight of faculty, classes and exams — not student answers or grades.\n• Passwords are stored only as salted hashes and can never be read back.\n\nFor ordinary questions I’m a fixed help guide with no access to any answers, marks, violations or account records. The one exception is the faculty grading assistant: when you ask it to grade your own exam’s submissions against a model answer, it shows you those submissions for your review — one of your own exams only, and nothing is saved without you.`,
   },
   {
     id: 'password',
@@ -110,7 +110,13 @@ const TOPICS = [
     id: 'student-violations',
     roles: ['student'],
     match: /\b(violation|violations|tab switch|switch(ing)? (tabs?|apps?|windows?)|another (tab|app|window)|paste|copy|right[- ]click|blur|focus|threshold|auto[- ]?submit(ted)?|flagged|monitor(ing)?|integrity)\b/i,
-    reply: () => `Integrity monitoring during an exam:\n• A “violation” is recorded when you switch to another tab, switch away to another app/window, or attempt to paste. Copy, cut, paste, right-click and drag-and-drop are disabled in the exam room.\n• The Violations pill at the top shows your count against the limit your faculty set (for example 0 / 3).\n• Reaching the limit auto-submits your exam immediately (“Violation threshold reached”).\n• Staying on the exam tab and typing your answers is all you need to do. Reloading the page is safe and does not count as a violation — you can resume where you left off.`,
+    reply: () => `Integrity monitoring during an exam:\n• A “violation” is recorded when you switch to another tab, switch away to another app/window, leave fullscreen, or attempt to paste. Copy, cut, paste, right-click and drag-and-drop are disabled in the exam room — on phones and tablets too, so the answer box only accepts what you type.\n• The exam runs in fullscreen. If you leave fullscreen it counts as a violation (like a tab switch) and ExamX immediately asks you back into fullscreen.\n• The Violations pill at the top shows your count against the limit your faculty set (for example 0 / 3).\n• Reaching the limit auto-submits your exam immediately (“Violation threshold reached”).\n• Staying on the exam tab and typing your answers is all you need to do. Reloading the page is safe and does not count as a violation — you can resume where you left off.`,
+  },
+  {
+    id: 'student-diagram',
+    roles: ['student'],
+    match: /\b(diagram|drawing|draw|hand[- ]?drawn|camera|photo|picture|capture|webcam|scan)\b/i,
+    reply: () => `Diagram questions: a question marked “Diagram required” asks for a hand-drawn diagram. During the exam, click “Capture diagram” on that question — your device camera (laptop webcam or phone camera) opens live in the browser. Hold your paper diagram up so it is fully in frame, click “Capture photo”, check the preview, then “Use photo”. You can retake or remove it until you submit, and you can still type an answer in the text box as well. Your faculty sees the captured photo next to that question when grading. The camera only works while you use it — nothing is recorded in the background.`,
   },
   {
     id: 'student-submit',
@@ -142,7 +148,7 @@ const TOPICS = [
     id: 'faculty-create',
     roles: ['faculty'],
     match: /\b(create|new|make|add|set ?up|write|build|draft|design)\b[\s\S]*\b(exam|paper|test)\b|\b(exam|paper)\b[\s\S]*\b(create|new|draft|build|edit)\b/i,
-    reply: () => `Creating an exam:\n1. Go to “Exams” in the sidebar and click “New exam”.\n2. Fill in the title, subject, class / section, the start and end of the exam window, the duration in minutes (each attempt), and the violation limit (tab switches / app switches / paste attempts allowed before auto-submit).\n3. Add essay questions, each with its maximum marks and order.\n4. Save the draft. Drafts are private to you; students can’t see them until you publish. A draft can be edited freely; published exams can only be closed, not edited.`,
+    reply: () => `Creating an exam:\n1. Go to “Exams” in the sidebar and click “New exam”.\n2. Fill in the title and pick the subject + year + section you teach (from the classes on your Classes page — you can only create exams for a class and subject you teach).\n3. Set the start and end of the exam window, the duration in minutes (each attempt), and the violation limit (tab switches / app switches / fullscreen exits / paste attempts allowed before auto-submit).\n4. Add essay questions, each with its maximum marks. For any question you can tick “Diagram required” (students then capture a live camera photo of their hand-drawn diagram) and add a model / correct answer for the grading assistant.\n5. Save the draft. Drafts are private to you; students can’t see them until you publish. A draft can be edited freely; published exams can only be closed, not edited.`,
   },
   {
     id: 'faculty-publish',
@@ -157,10 +163,16 @@ const TOPICS = [
     reply: () => `Closing an exam: open the exam and click “Close exam now”. Students still writing are submitted automatically (“Exam closed by faculty”), and nobody can start new attempts. An exam also closes on its own when its end time passes, or once its duration runs out for each student. Closing is required before you can release results.`,
   },
   {
+    id: 'faculty-grading-assistant',
+    roles: ['faculty'],
+    match: /\bgrading assistant\b|\bgrade\b[\s\S]{0,50}\b(model answer|answer key|correct answer|all submissions|all answers|all students)\b|\b(bulk|batch)\b[\s\S]{0,30}\bgrad(e|ing)\b/i,
+    reply: () => `The grading assistant lives in this chat. Ask me to “grade all submissions” (or click the suggestion chip). I’ll list your exams and questions that have submitted answers; pick one, paste or type the model / correct answer, and choose “Grade all submissions”. I then group similar answers, tell you how many students answered in each style and which key points their group covered, and propose a suggested mark per group and per student. You review each mark, adjust anything you like, and only when you click “Save marks” are the marks stored — nothing is finalized automatically. You can still change them on the grading page before releasing results.`,
+  },
+  {
     id: 'faculty-grading',
     roles: ['faculty'],
     match: /\b(grad(e|ing|ed)|mark(s|ing)?|award|score|feedback|comment|evaluate|submission)\b/i,
-    reply: () => `Grading submissions: open the exam from “Exams”. The submissions section lists every student’s attempt with status, violation count, and grading progress (for example 2/3 graded). Click “Grade” (or “Review”) to open a submission: award marks for each answer up to its maximum, add an optional comment, and save. The exam page shows how many answers are still ungraded before results can be released.`,
+    reply: () => `Grading submissions: open the exam from “Exams”. The submissions section lists every student’s attempt with status, violation count, and grading progress (for example 2/3 graded). Click “Grade” (or “Review”) to open a submission: award marks for each answer up to its maximum, add an optional comment, and save. The exam page shows how many answers are still ungraded before results can be released. For bulk grading, ask me to “grade all submissions” — the grading assistant proposes marks from your model answer for you to review and explicitly save.`,
   },
   {
     id: 'faculty-release',
@@ -169,22 +181,28 @@ const TOPICS = [
     reply: () => `Releasing results: open the exam and use “Release results to all students”. It unlocks once the checklist is clear: the exam is published, closed, has at least one submission, no attempt is still in progress, and every submitted answer has marks. Release shows each student their own marks and comments at the same time — once released it can’t be undone, and students only ever see their own results. Before release, students see “Results pending”.`,
   },
   {
+    id: 'faculty-classes',
+    roles: ['faculty'],
+    match: /\b(classes|my class|teaching|teach|subject|subjects|assignment|assignments|year|year\/section|class list|which class|year and section|add (a )?class)\b/i,
+    reply: () => `Classes (left sidebar → “Classes”): you belong to your administrator’s branch, and there you list what you teach — for each one add the subject and the year + section (B.Tech years: 1st, 2nd, 3rd or 4th; for example “DBMS · Year 2 · Section A”). You can add several subjects and several year/sections, and several faculty can teach different subjects to the same year/section. Exams can only be created for a subject + year/section you teach, and students can only be added to a year/section you teach. The Class list is a shared roster: a student added once by any faculty member teaching that year/section is visible to all of them — never duplicated.`,
+  },
+  {
     id: 'faculty-students',
     roles: ['faculty'],
     match: /\b(student|students|enrol|enroll|roll number|class section|class \/ section|roster|add (a )?student|deactivate|reactivate|student account)\b/i,
-    reply: () => `Students page (left sidebar):\n• “Add student” needs the full name, roll number, class / section, college email and a password you choose (at least 8 characters). The student signs in with that password straight away — there is no separate first-sign-in step.\n• The password is stored only as a salted hash and can’t be viewed again — if a student forgets it, use “Password” on their row to set a new one. The old password stops working immediately and the student is signed out.\n• Students can’t register themselves; only you can add them to your class list.\n• “Edit” changes the name or class / section (changing the section changes which exams the student sees).\n• “Deactivate” signs the student out and blocks sign-in until you reactivate them; submitted work is kept. The search box filters by name, roll number, email or section.`,
+    reply: () => `Students page (left sidebar):\n• Students belong to a shared class — branch + year + section — not to one faculty member. You see every student in each class (year/section) you teach, and every faculty member teaching that class sees and manages the same list. A student added once is never duplicated.\n• “Add student” needs the full name, roll number, year + section (one of your classes), college email and a password you choose (at least 8 characters). The student signs in with that password straight away — there is no separate first-sign-in step. If a student with that roll number already exists in the class, it is refused as a duplicate.\n• The password is stored only as a salted hash and can’t be viewed again — if a student forgets it, use “Password” on their row to set a new one. The old password stops working immediately and the student is signed out.\n• “Edit” changes the name, year/section (to a class you teach) or deactivates the account.\n• “Deactivate” signs the student out and blocks sign-in until you reactivate them; submitted work is kept. The search box filters by name, roll number, email or class.`,
   },
   {
     id: 'faculty-violations',
     roles: ['faculty'],
     match: /\b(violation|violations|tab switch|paste|auto[- ]?submitted|flagged|integrity|monitor)\b/i,
-    reply: () => `Violations are logged per attempt with their type and time: tab switch, app / window switch, or paste attempt. Each exam has a violation limit you set; reaching it auto-submits the attempt with the reason “Violation threshold reached”. On the exam page each submission shows its violation count and auto-submit reason (for example time limit, exam window closed, violation threshold, or exam closed by faculty); open the submission to see the full list of recorded violations.`,
+    reply: () => `Violations are logged per attempt with their type and time: tab switch, app / window switch, fullscreen exit, or paste attempt. Each exam has a violation limit you set; reaching it auto-submits the attempt with the reason “Violation threshold reached”. On the exam page each submission shows its violation count and auto-submit reason (for example time limit, exam window closed, violation threshold, or exam closed by faculty); open the submission to see the full list of recorded violations.`,
   },
   {
     id: 'faculty-navigation',
     roles: ['faculty'],
     match: /\b(navigate|navigation|lost|where (is|do i|can i)|how do i (get|find|go)|menu|sidebar|dashboard|sign out|log ?out|logout|home)\b/i,
-    reply: () => `Getting around the Faculty workspace:\n• “Exams” (sidebar) lists your exams with status and grading progress; “New exam” creates one; “Open” shows an exam’s details, submissions and release controls.\n• “Students” lists your class list and lets you add, edit, deactivate or reactivate students.\n• Back links at the top of each inner page return you to the list you came from.\n• Your name and email are at the bottom of the sidebar; the button beside them signs you out.`,
+    reply: () => `Getting around the Faculty workspace:\n• “Exams” (sidebar) lists your exams with status and grading progress; “New exam” creates one; “Open” shows an exam’s details, submissions and release controls.\n• “Classes” lists the subjects and year/sections you teach and lets you add or remove them.\n• “Students” lists the shared class roster of every class you teach and lets you add, edit, deactivate or reactivate students.\n• Back links at the top of each inner page return you to the list you came from.\n• Your name, branch and email are at the bottom of the sidebar; the button beside them signs you out.`,
   },
   {
     id: 'faculty-student-password',
@@ -197,8 +215,8 @@ const TOPICS = [
 /** Short suggested questions shown in the chat widget, per role. */
 export function assistantSuggestions(role) {
   return role === 'faculty'
-    ? ['How do I create an exam?', 'How does grading and result release work?', 'How do I add students?', 'What counts as a violation?']
-    : ['How do I start an exam?', 'How does autosave work?', 'What counts as a violation?', 'When can I see my results?'];
+    ? ['How do I create an exam?', 'Grade all submissions with the grading assistant', 'How do I add students?', 'What counts as a violation?']
+    : ['How do I start an exam?', 'How do I capture a diagram photo?', 'What counts as a violation?', 'When can I see my results?'];
 }
 
 function matchTopic(text, role) {
