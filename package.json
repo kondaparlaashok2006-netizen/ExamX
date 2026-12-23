@@ -12,6 +12,8 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "admin:reset": "node scripts/reset-admin.js",
+    "admin:create": "node scripts/create-admin.js",
+    "seed:demo": "node scripts/seed-demo.js",
     "db:import": "node scripts/import-sqlite.js",
     "test": "node --test tests/api.test.js",
     "test:e2e": "node tests/browser.e2e.mjs"

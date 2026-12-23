@@ -123,6 +123,7 @@ export async function facultyStudentsView(root, ctx) {
         <td class="num">${st.attempt_count}</td>
         <td class="cell-actions cell-actions-tight">
           <button type="button" class="btn btn-sm btn-ghost" data-st-edit="${st.id}">${icon('edit', 14)} Edit</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-st-pw="${st.id}">${icon('key', 14)} Password</button>
           ${st.is_active
     ? `<button type="button" class="btn btn-sm btn-ghost btn-ghost-danger" data-st-off="${st.id}">Deactivate</button>`
     : `<button type="button" class="btn btn-sm btn-ghost" data-st-on="${st.id}">Reactivate</button>`}
@@ -133,7 +134,7 @@ export async function facultyStudentsView(root, ctx) {
       ? emptyBlock({
         iconName: 'users',
         title: 'No students yet',
-        text: 'Add the students in your class. Each student signs in with their college email (or roll number) and chooses their own password on first sign-in.',
+        text: 'Add the students in your class. Each student signs in with their college email (or roll number) and the password you set for them — you can change it any time.',
         action: `<button type="button" class="btn btn-primary" id="add-student-empty">${icon('plus', 16)} Add your first student</button>`,
       })
       : (students.length
@@ -148,7 +149,7 @@ export async function facultyStudentsView(root, ctx) {
       active: 'students',
       eyebrow: 'Faculty workspace',
       title: 'Students',
-      subtitle: `${data.students.length} student${data.students.length === 1 ? '' : 's'}${sections.length ? ` across ${sections.length} class${sections.length === 1 ? '' : 'es'}` : ''}. Students sign in with their college email (or roll number) and set their own password on first sign-in — they cannot register themselves.`,
+      subtitle: `${data.students.length} student${data.students.length === 1 ? '' : 's'}${sections.length ? ` across ${sections.length} class${sections.length === 1 ? '' : 'es'}` : ''}. Students sign in with their college email (or roll number) and the password you set for them — you keep the password and can change it any time. They cannot register themselves.`,
       actions: `<button type="button" class="btn btn-primary" id="add-student">${icon('plus', 16)} Add student</button>`,
       content: `
         <section class="card">
@@ -180,6 +181,7 @@ export async function facultyStudentsView(root, ctx) {
     if (addBtn) addBtn.addEventListener('click', openAddModal);
 
     root.querySelectorAll('[data-st-edit]').forEach((btn) => btn.addEventListener('click', () => openEditModal(Number(btn.dataset.stEdit))));
+    root.querySelectorAll('[data-st-pw]').forEach((btn) => btn.addEventListener('click', () => openPasswordModal(Number(btn.dataset.stPw))));
     root.querySelectorAll('[data-st-off]').forEach((btn) => btn.addEventListener('click', async () => {
       const st = data.students.find((x) => x.id === Number(btn.dataset.stOff));
       const ok = await confirmDialog({
@@ -238,7 +240,11 @@ export async function facultyStudentsView(root, ctx) {
             <input class="input" id="as-email" type="email" maxlength="254" placeholder="21x1a0501@college.edu" autocomplete="off" required>
             <span class="hint">Filled from the roll number automatically — edit it if your college uses a different format.</span>
           </div>
-          <div class="notice notice-info">${icon('key', 16)}<div>No password is set here. On their first sign-in, the student chooses their own password — it becomes permanent and can’t be viewed by anyone.</div></div>
+          <div class="field">
+            <label class="label" for="as-password">Password</label>
+            <input class="input" id="as-password" type="password" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" required>
+            <span class="hint">You set and keep this password — the student signs in with it straight away. You can change it any time from the Students page.</span>
+          </div>
         </form>`,
       onMount(ctl) {
         ctl.setActions(`
@@ -272,9 +278,15 @@ export async function facultyStudentsView(root, ctx) {
             roll_number: roll.value.trim(),
             email: email.value.trim(),
             class_section: ctl.el.querySelector('#as-section').value.trim(),
+            password: ctl.el.querySelector('#as-password').value,
           };
           if (!payload.name || !payload.roll_number || !payload.email || !payload.class_section) {
             ctl.error('Fill in the name, roll number, email and class / section.');
+            return;
+          }
+          if (payload.password.length < 8) {
+            ctl.error('Choose a password with at least 8 characters.');
+            ctl.el.querySelector('#as-password').focus();
             return;
           }
           createBtn.disabled = true;
@@ -287,7 +299,7 @@ export async function facultyStudentsView(root, ctx) {
               title: 'Student account created',
               intro: `<b>${esc(payload.name)}</b> can now sign in at the Student workspace.`,
               email: res.student.email,
-              note: 'No password was set by you. The first time this student signs in, the password they enter becomes their permanent password.',
+              note: 'The student signs in with the password you set. You can change it any time with “Password” on the Students page — it can never be viewed, only reset.',
             });
             await reload();
           } catch (err) {
@@ -300,6 +312,52 @@ export async function facultyStudentsView(root, ctx) {
       },
     });
     return modal;
+  }
+
+  function openPasswordModal(id) {
+    const st = data.students.find((x) => x.id === id);
+    if (!st) return;
+    openModal({
+      title: `Change password — ${st.name}`,
+      size: 'modal-md',
+      body: `
+        <form id="student-pw-form" class="form-stack" novalidate>
+          <p class="modal-text">Set a new password for <b>${esc(st.name)}</b> (${esc(st.email)}). They sign in with the new password straight away — the old password stops working and their open sessions are signed out.</p>
+          <div class="field">
+            <label class="label" for="sp-password">New password</label>
+            <input class="input" id="sp-password" type="password" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" required>
+            <span class="hint">Passwords can’t be viewed later — note it down to share with the student.</span>
+          </div>
+        </form>`,
+      onMount(ctl) {
+        ctl.setActions(`
+          <button type="button" class="btn btn-secondary" data-x="cancel">Cancel</button>
+          <button type="submit" form="student-pw-form" class="btn btn-primary" data-x="save">Change password</button>`);
+        const form = ctl.el.querySelector('#student-pw-form');
+        const saveBtn = ctl.actionsEl.querySelector('[data-x="save"]');
+        const pwInput = ctl.el.querySelector('#sp-password');
+        ctl.actionsEl.querySelector('[data-x="cancel"]').addEventListener('click', () => ctl.close());
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (saveBtn.disabled) return;
+          if (pwInput.value.length < 8) { ctl.error('Choose a password with at least 8 characters.'); pwInput.focus(); return; }
+          saveBtn.disabled = true;
+          saveBtn.textContent = 'Saving…';
+          ctl.error('');
+          try {
+            await api('PUT', `/api/faculty/students/${id}/password`, { password: pwInput.value });
+            ctl.close();
+            toast(`Password changed. ${st.name} signs in with the new password.`, 'success');
+            await reload();
+          } catch (err) {
+            ctl.error(err.message);
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Change password';
+          }
+        });
+        setTimeout(() => pwInput.focus(), 30);
+      },
+    });
   }
 
   function openEditModal(id) {

@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createApp } from '../src/app.js';
+import { seedDemo } from '../scripts/seed-demo.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -93,15 +96,15 @@ async function makeFaculty(name, email, password = FACULTY_PASSWORD) {
   return { id: r.data.faculty.id, client, email, password };
 }
 
-/** Faculty adds a student (no password); the student's first sign-in sets one. */
+/** Faculty adds a student with a password they choose; the student signs in with it straight away. */
 async function makeStudent(fac, { name, roll, email, section = 'CSE-A', password = STUDENT_PASSWORD }) {
-  const r = await fac.client.post('/api/faculty/students', { name, roll_number: roll, email, class_section: section });
+  const r = await fac.client.post('/api/faculty/students', { name, roll_number: roll, email, class_section: section, password });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   assert.ok(!('password' in r.data), 'account creation never returns a password');
   const client = new Client(base);
-  const l = await client.post('/api/auth/student/login', { email, password, confirm_password: password });
+  const l = await client.post('/api/auth/student/login', { email, password });
   assert.equal(l.status, 200, JSON.stringify(l.data));
-  assert.equal(l.data.first_login, true);
+  assert.equal(l.data.first_login, false, 'students sign in directly with the password their faculty set');
   return { record: r.data.student, client, email, password };
 }
 
@@ -277,7 +280,7 @@ describe('authentication and role isolation', () => {
     }
   });
 
-  test('every faculty and student account has its own one-time first sign-in that sets its password', async () => {
+  test('faculty first sign-in sets the password once; students receive their password from their faculty member', async () => {
     // Admin creates two faculty accounts — no password is set or returned.
     const createdA = await admin.post('/api/admin/faculty', { name: 'Dr. Ada Rao', email: 'ada@college.edu' });
     assert.equal(createdA.status, 201);
@@ -331,24 +334,27 @@ describe('authentication and role isolation', () => {
     await admin.patch(`/api/admin/faculty/${createdC.data.faculty.id}`, { is_active: true });
     assert.equal((await new Client(base).post('/api/auth/faculty/login', { email: 'chen@college.edu', password: 'Chen-Pass-2026', confirm_password: 'Chen-Pass-2026' })).status, 200);
 
-    // Students follow the exact same rule, account by account.
-    const student = await fa.post('/api/faculty/students', { name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21x1a0501@college.edu', class_section: 'CSE-A' });
-    assert.equal(student.status, 201);
-    assert.ok(!('password' in student.data));
-    assert.equal(app.db.prepare('SELECT password_hash FROM students WHERE id = ?').get(student.data.student.id).password_hash, null);
-    const sNoConfirm = await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-Pass-2026' });
-    assert.equal(sNoConfirm.status, 409);
-    assert.equal(sNoConfirm.data.error, 'PASSWORD_SETUP_REQUIRED');
+    // Students are different: their faculty member chooses the password when
+    // enrolling them, the student signs in with it straight away, and faculty
+    // can replace it at any time (PUT /api/faculty/students/:id/password).
+    const student = await fa.post('/api/faculty/students', {
+      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21x1a0501@college.edu', class_section: 'CSE-A',
+      password: STUDENT_PASSWORD,
+    });
+    assert.equal(student.status, 201, JSON.stringify(student.data));
+    assert.ok(!('password' in student.data) && !('password' in student.data.student), 'the password is never echoed back');
+    const sStored = app.db.prepare('SELECT password_hash, password_set_at FROM students WHERE id = ?').get(student.data.student.id);
+    assert.match(sStored.password_hash, /^scrypt\$16384\$8\$1\$/, 'stored as a salted hash');
+    assert.ok(sStored.password_set_at);
     const sc = new Client(base);
-    const sFirst = await sc.post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-Pass-2026', confirm_password: 'Ravi-Pass-2026' });
-    assert.equal(sFirst.status, 200);
-    assert.equal(sFirst.data.first_login, true);
+    const sLogin = await sc.post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: STUDENT_PASSWORD });
+    assert.equal(sLogin.status, 200, JSON.stringify(sLogin.data));
+    assert.equal(sLogin.data.first_login, false, 'no separate first sign-in for students');
     assert.equal((await sc.get('/api/student/dashboard')).status, 200);
-    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-Pass-2026' })).status, 200);
-    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Another-Pass-2026', confirm_password: 'Another-Pass-2026' })).status, 401);
-    // No reset-password endpoint exists: first sign-in cannot be reopened by faculty either.
+    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'WrongPass-99' })).status, 401);
+    // The old reset-password path does not reopen first sign-in; faculty change passwords through PUT …/password.
     assert.equal((await fa.post(`/api/faculty/students/${student.data.student.id}/reset-password`)).status, 404);
-    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-Pass-2026' })).status, 200);
+    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: STUDENT_PASSWORD })).status, 200);
   });
 
   test('logout ends the session and clears the cookie', async () => {
@@ -471,72 +477,319 @@ describe('admin: faculty accounts', () => {
   });
 });
 
+describe('administrators: one per college, fully separate', () => {
+  /** Add a second administrator directly in the database, exactly as scripts/create-admin.js does. */
+  async function makeAdmin(username, name = 'Second Administrator', college = null) {
+    app.db.prepare('INSERT INTO admins (username, name, email, college, password_hash, created_at) VALUES (?, ?, NULL, ?, NULL, ?)')
+      .run(username, name, college, new Date(BASE).toISOString());
+    const client = new Client(base);
+    const password = `${username}-Pass-2026`;
+    const first = await client.post('/api/auth/admin/login', { username, password });
+    assert.equal(first.status, 409);
+    assert.equal(first.data.error, 'PASSWORD_SETUP_REQUIRED');
+    const done = await client.post('/api/auth/admin/login', { username, password, confirm_password: password });
+    assert.equal(done.status, 200, JSON.stringify(done.data));
+    assert.equal(done.data.first_login, true);
+    assert.equal(done.data.user.username, username);
+    return { client, username, password };
+  }
+
+  test('a new administrator chooses their own password at first sign-in and owns a separate college', async () => {
+    const other = await makeAdmin('admin1', 'Dr. Meera Rao', 'Greenwood College');
+    const me = await other.client.get('/api/auth/me');
+    assert.equal(me.status, 200);
+    assert.equal(me.data.user.username, 'admin1');
+    assert.equal(me.data.user.college, 'Greenwood College');
+
+    // The bootstrap `admin` account and `admin1` see separate, empty colleges.
+    const d0 = await admin.get('/api/admin/dashboard');
+    const d1 = await other.client.get('/api/admin/dashboard');
+    assert.equal(d0.status, 200);
+    assert.equal(d1.status, 200);
+    assert.equal(d0.data.faculty.length, 0);
+    assert.equal(d1.data.faculty.length, 0);
+    assert.equal(d0.data.admin.username, 'admin');
+    assert.equal(d1.data.admin.college, 'Greenwood College');
+
+    // Each administrator creates faculty; each only ever sees their own.
+    const facA = await admin.post('/api/admin/faculty', { name: 'Dr. Ada Rao', email: 'ada@college.edu' });
+    const facB = await other.client.post('/api/admin/faculty', { name: 'Dr. Bala Iyer', email: 'bala@college.edu' });
+    assert.equal(facA.status, 201);
+    assert.equal(facB.status, 201);
+    const adminId = (await admin.get('/api/auth/me')).data.user.id;
+    const otherId = (await other.client.get('/api/auth/me')).data.user.id;
+    assert.equal(app.db.prepare('SELECT created_by_admin_id FROM faculty WHERE id = ?').get(facA.data.faculty.id).created_by_admin_id, adminId);
+    assert.equal(app.db.prepare('SELECT created_by_admin_id FROM faculty WHERE id = ?').get(facB.data.faculty.id).created_by_admin_id, otherId);
+
+    const dashA = await admin.get('/api/admin/dashboard');
+    const dashB = await other.client.get('/api/admin/dashboard');
+    assert.deepEqual(dashA.data.faculty.map((f) => f.email), ['ada@college.edu']);
+    assert.deepEqual(dashB.data.faculty.map((f) => f.email), ['bala@college.edu']);
+    assert.equal(dashA.data.stats.faculty_total, 1);
+    assert.equal(dashB.data.stats.faculty_total, 1);
+
+    // Neither administrator can deactivate or otherwise touch the other's faculty.
+    assert.equal((await other.client.patch(`/api/admin/faculty/${facA.data.faculty.id}`, { is_active: false })).status, 404);
+    assert.equal((await admin.patch(`/api/admin/faculty/${facB.data.faculty.id}`, { is_active: false })).status, 404);
+    assert.equal(app.db.prepare('SELECT is_active FROM faculty WHERE id = ?').get(facA.data.faculty.id).is_active, 1);
+
+    // Students and exams created under admin1's faculty never reach admin's dashboard or stats.
+    const fb = new Client(base);
+    assert.equal((await fb.post('/api/auth/faculty/login', { email: 'bala@college.edu', password: 'Bala-Pass-2026', confirm_password: 'Bala-Pass-2026' })).status, 200);
+    const stu = await fb.post('/api/faculty/students', { name: 'Gita', roll_number: 'R1', email: 'gita@college.edu', class_section: 'CSE-A', password: 'Gita-Pass-2026' });
+    assert.equal(stu.status, 201);
+    const exam = await fb.post('/api/faculty/exams', examPayload());
+    assert.equal(exam.status, 201, JSON.stringify(exam.data));
+
+    const dashA2 = await admin.get('/api/admin/dashboard');
+    assert.equal(dashA2.data.stats.students_total, 0, 'admin does not count another college\'s students');
+    assert.equal(dashA2.data.stats.exams_total, 0, 'admin does not count another college\'s exams');
+    const dashB2 = await other.client.get('/api/admin/dashboard');
+    assert.equal(dashB2.data.stats.students_total, 1);
+    assert.equal(dashB2.data.stats.exams_total, 1);
+    assert.equal(dashB2.data.stats.live_exams, 0);
+    assert.deepEqual(dashB2.data.faculty[0].classes, ['CSE-A']);
+    assert.equal(dashB2.data.faculty[0].student_count, 1);
+
+    // A third administrator's empty college is unaffected by both.
+    const third = await makeAdmin('admin2', 'Third Admin', 'Third College');
+    const dashC = await third.client.get('/api/admin/dashboard');
+    assert.equal(dashC.data.faculty.length, 0);
+    assert.equal(dashC.data.stats.students_total, 0);
+    assert.equal(dashC.data.stats.exams_total, 0);
+  });
+
+  test('scripts/create-admin.js adds an administrator to a fresh database who signs in beside the bootstrap admin', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'examx-admin-cli-'));
+    const dataDir = path.join(dir, 'pgdata');
+    try {
+      const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'create-admin.js');
+      const out = execFileSync(process.execPath, [script, '--db', dataDir, '--username', 'Admin2', '--name', 'Second College Admin', '--college', 'Riverside College'], { encoding: 'utf8' });
+      assert.match(out, /Administrator account created/);
+      assert.match(out, /Username: admin2/, 'the username is stored lowercase');
+
+      // Running it again with the same username is refused.
+      let dupError = null;
+      try {
+        execFileSync(process.execPath, [script, '--db', dataDir, '--username', 'admin2'], { encoding: 'utf8', stdio: 'pipe' });
+      } catch (err) { dupError = err; }
+      assert.ok(dupError && dupError.status !== 0, 'duplicate username must be refused');
+
+      // Invalid usernames are refused before touching the database.
+      let badError = null;
+      try {
+        execFileSync(process.execPath, [script, '--db', dataDir, '--username', 'a b'], { encoding: 'utf8', stdio: 'pipe' });
+      } catch (err) { badError = err; }
+      assert.ok(badError && badError.status !== 0, 'invalid username must be refused');
+
+      const fresh = createApp({ dbPath: dataDir, quiet: true });
+      try {
+        const rows = fresh.db.prepare('SELECT username, name, college, password_hash FROM admins ORDER BY id').all();
+        assert.deepEqual(rows.map((r) => r.username), ['admin', 'admin2']);
+        assert.equal(rows[1].college, 'Riverside College');
+        assert.equal(rows[1].password_hash, null, 'the new administrator chooses the password at first sign-in');
+
+        const addr = await fresh.listen(0);
+        const freshBase = `http://127.0.0.1:${addr.port}`;
+
+        // admin2's first sign-in chooses its password; no confirmation is accepted without the setup step.
+        const c2 = new Client(freshBase);
+        const first = await c2.post('/api/auth/admin/login', { username: 'admin2', password: 'Admin2-Pass-2026' });
+        assert.equal(first.status, 409);
+        assert.equal(first.data.error, 'PASSWORD_SETUP_REQUIRED');
+        const done = await c2.post('/api/auth/admin/login', { username: 'admin2', password: 'Admin2-Pass-2026', confirm_password: 'Admin2-Pass-2026' });
+        assert.equal(done.status, 200, JSON.stringify(done.data));
+        assert.equal(done.data.first_login, true);
+        assert.equal(done.data.user.college, 'Riverside College');
+        assert.equal((await c2.get('/api/admin/dashboard')).status, 200);
+
+        // The bootstrap `admin` account is untouched: it still needs its own first sign-in.
+        const c0 = new Client(freshBase);
+        const notYet = await c0.post('/api/auth/admin/login', { username: 'admin', password: 'Admin0-Pass-2026' });
+        assert.equal(notYet.status, 409);
+        assert.equal(notYet.data.error, 'PASSWORD_SETUP_REQUIRED');
+        const claim0 = await c0.post('/api/auth/admin/login', { username: 'admin', password: 'Admin0-Pass-2026', confirm_password: 'Admin0-Pass-2026' });
+        assert.equal(claim0.status, 200, JSON.stringify(claim0.data));
+        assert.equal(claim0.data.user.username, 'admin');
+
+        // Each administrator manages only the faculty they created.
+        const f0 = await c0.post('/api/admin/faculty', { name: 'Bootstrap Faculty', email: 'boot@college.edu' });
+        const f2 = await c2.post('/api/admin/faculty', { name: 'Riverside Faculty', email: 'river@college.edu' });
+        assert.equal(f0.status, 201);
+        assert.equal(f2.status, 201);
+        assert.deepEqual((await c0.get('/api/admin/dashboard')).data.faculty.map((f) => f.email), ['boot@college.edu']);
+        assert.deepEqual((await c2.get('/api/admin/dashboard')).data.faculty.map((f) => f.email), ['river@college.edu']);
+        assert.equal((await c0.patch(`/api/admin/faculty/${f2.data.faculty.id}`, { is_active: false })).status, 404);
+        assert.equal((await c2.patch(`/api/admin/faculty/${f0.data.faculty.id}`, { is_active: false })).status, 404);
+      } finally {
+        await fresh.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('demo seed (scripts/seed-demo.js)', () => {
+  test('creates one sample college — admin1, faculty, two students and a live exam — and is safe to re-run', async () => {
+    const first = seedDemo(app.db, BASE);
+    assert.deepEqual(first.created, { admin: true, faculty: true, students: 2, exam: true });
+    assert.equal(first.skipped.length, 0);
+
+    // Re-running changes nothing.
+    const again = seedDemo(app.db, BASE + HOUR);
+    assert.deepEqual(again.created, { admin: false, faculty: false, students: 0, exam: false });
+    assert.equal(again.skipped.length, 5);
+
+    // Sample administrator signs in with the demo password and sees the sample college.
+    const a = new Client(base);
+    const al = await a.post('/api/auth/admin/login', { username: 'admin1', password: 'Admin1@ExamX' });
+    assert.equal(al.status, 200, JSON.stringify(al.data));
+    assert.equal(al.data.first_login, false);
+    assert.equal(al.data.user.college, 'Sunrise Institute of Technology');
+    const dash = await a.get('/api/admin/dashboard');
+    assert.equal(dash.data.faculty.length, 1);
+    assert.equal(dash.data.stats.students_total, 2);
+    assert.equal(dash.data.stats.exams_total, 1);
+    assert.equal(dash.data.stats.live_exams, 1);
+
+    // Sample faculty signs in and sees the two sample students and the live exam.
+    const f = new Client(base);
+    assert.equal((await f.post('/api/auth/faculty/login', { email: 'meera.krishnan@sunrise.edu', password: 'Faculty1@ExamX' })).status, 200);
+    const fd = await f.get('/api/faculty/dashboard');
+    assert.equal(fd.data.students.length, 2);
+    assert.equal(fd.data.exams.length, 1);
+    assert.equal(fd.data.exams[0].title, 'CS301 · Midterm Essay');
+    assert.equal(fd.data.exams[0].status, 'live');
+    assert.equal(fd.data.exams[0].question_count, 2);
+    assert.equal(fd.data.exams[0].total_marks, 25);
+
+    // Sample students sign in with the faculty-set password (by email or roll number).
+    for (const [email, roll, password] of [
+      ['aarav.sharma@sunrise.edu', 'cs23-014', 'Student1@ExamX'],
+      ['sita.reddy@sunrise.edu', 'cs23-015', 'Student2@ExamX'],
+    ]) {
+      const s = new Client(base);
+      const sl = await s.post('/api/auth/student/login', { email, password });
+      assert.equal(sl.status, 200, JSON.stringify(sl.data));
+      assert.equal(sl.data.first_login, false);
+      const sd = await s.get('/api/student/dashboard');
+      assert.equal(sd.data.exams.length, 1);
+      assert.equal(sd.data.exams[0].title, 'CS301 · Midterm Essay');
+      assert.equal(sd.data.exams[0].state, 'open');
+      const byRoll = await new Client(base).post('/api/auth/student/login', { email: roll, password });
+      assert.equal(byRoll.status, 200);
+    }
+
+    // The sample exam is really usable: a sample student starts it and gets the two questions.
+    const s = new Client(base);
+    await s.post('/api/auth/student/login', { email: 'aarav.sharma@sunrise.edu', password: 'Student1@ExamX' });
+    const sd = await s.get('/api/student/dashboard');
+    const started = await s.post(`/api/student/exams/${sd.data.exams[0].id}/start`);
+    assert.equal(started.status, 201, JSON.stringify(started.data));
+    assert.equal(started.data.questions.length, 2);
+
+    // The seed added exactly one administrator; the bootstrap `admin` is untouched.
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM admins').get().c, 2);
+    assert.ok(app.db.prepare('SELECT id FROM admins WHERE username = ?').get(ADMIN_USERNAME));
+  });
+});
+
 describe('faculty: student accounts', () => {
-  test('faculty creates students without passwords; each student sets a password on first sign-in; accounts are managed', async () => {
+  test('faculty set each student\'s password; accounts are managed; passwords can be changed any time', async () => {
     const fac = await makeFaculty('Dr. Ada Rao', 'ada@college.edu');
 
-    const created = await fac.client.post('/api/faculty/students', {
+    // A password is required when enrolling a student, and it must be at least 8 characters.
+    const noPassword = await fac.client.post('/api/faculty/students', {
       name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21X1A0501@college.edu', class_section: 'CSE-A',
     });
-    assert.equal(created.status, 201);
-    assert.ok(!('password' in created.data) && !('password_generated' in created.data));
+    assert.equal(noPassword.status, 400);
+    assert.equal(noPassword.data.field, 'password');
+    const shortPassword = await fac.client.post('/api/faculty/students', {
+      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21X1A0501@college.edu', class_section: 'CSE-A', password: 'short',
+    });
+    assert.equal(shortPassword.status, 400);
+    assert.equal(shortPassword.data.field, 'password');
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM students').get().c, 0, 'nothing is created when validation fails');
+
+    const created = await fac.client.post('/api/faculty/students', {
+      name: 'Ravi Kumar', roll_number: '21X1A0501', email: '21X1A0501@college.edu', class_section: 'CSE-A', password: STUDENT_PASSWORD,
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    assert.ok(!('password' in created.data) && !('password' in created.data.student), 'the password is never returned');
     assert.equal(created.data.student.email, '21x1a0501@college.edu');
     const sid = created.data.student.id;
-    assert.equal(app.db.prepare('SELECT password_hash FROM students WHERE id = ?').get(sid).password_hash, null);
+    const stored = app.db.prepare('SELECT password_hash FROM students WHERE id = ?').get(sid);
+    assert.match(stored.password_hash, /^scrypt\$16384\$8\$1\$/, 'stored as a salted hash, never plaintext');
+    assert.ok(!stored.password_hash.includes(STUDENT_PASSWORD));
 
-    // First sign-in: the student's chosen password must be confirmed, then it is saved permanently.
-    const noConfirm = await new Client(base).post('/api/auth/student/login', { email: '21X1A0501@college.edu', password: 'Ravi-Pass-2026' });
-    assert.equal(noConfirm.status, 409);
-    assert.equal(noConfirm.data.error, 'PASSWORD_SETUP_REQUIRED');
+    // The student signs in with the password the faculty member set — no first sign-in step.
+    const wrong = await new Client(base).post('/api/auth/student/login', { email: '21X1A0501@college.edu', password: 'NotThePass-99' });
+    assert.equal(wrong.status, 401);
     const sc = new Client(base);
-    const first = await sc.post('/api/auth/student/login', { email: '21X1A0501@college.edu', password: 'Ravi-Pass-2026', confirm_password: 'Ravi-Pass-2026' });
-    assert.equal(first.status, 200, JSON.stringify(first.data));
-    assert.equal(first.data.first_login, true);
-    assert.equal(first.data.user.id, sid);
+    const login = await sc.post('/api/auth/student/login', { email: '21X1A0501@college.edu', password: STUDENT_PASSWORD });
+    assert.equal(login.status, 200, JSON.stringify(login.data));
+    assert.equal(login.data.first_login, false);
+    assert.equal(login.data.user.id, sid);
 
     // Wrong role screen refuses a student.
-    const wrongScreen = await new Client(base).post('/api/auth/faculty/login', { email: '21x1a0501@college.edu', password: 'Ravi-Pass-2026' });
+    const wrongScreen = await new Client(base).post('/api/auth/faculty/login', { email: '21x1a0501@college.edu', password: STUDENT_PASSWORD });
     assert.equal(wrongScreen.status, 401);
 
-    // The student login also accepts the roll number (case-insensitive) with the saved password.
-    const byRoll = await new Client(base).post('/api/auth/student/login', { email: '21x1a0501', password: 'Ravi-Pass-2026' });
+    // The student login also accepts the roll number (case-insensitive) with the same password.
+    const byRoll = await new Client(base).post('/api/auth/student/login', { email: '21x1a0501', password: STUDENT_PASSWORD });
     assert.equal(byRoll.status, 200);
     assert.equal(byRoll.data.user.id, sid);
-    const badRoll = await new Client(base).post('/api/auth/student/login', { email: '21x1a0501', password: 'Wrong-Pass-2026' });
+    const badRoll = await new Client(base).post('/api/auth/student/login', { email: '21x1a0501', password: 'Nope-Nope-99' });
     assert.equal(badRoll.status, 401);
 
     // Duplicate email (case-insensitive) is rejected across roles.
-    const dup = await fac.client.post('/api/faculty/students', { name: 'Dup', roll_number: '21X1A0599', email: '21x1a0501@college.edu', class_section: 'CSE-A' });
+    const dup = await fac.client.post('/api/faculty/students', { name: 'Dup', roll_number: '21X1A0599', email: '21x1a0501@college.edu', class_section: 'CSE-A', password: STUDENT_PASSWORD });
     assert.equal(dup.status, 409);
-    const dupRoll = await fac.client.post('/api/faculty/students', { name: 'Dup', roll_number: '21X1A0501', email: 'other@college.edu', class_section: 'CSE-A' });
+    const dupRoll = await fac.client.post('/api/faculty/students', { name: 'Dup', roll_number: '21X1A0501', email: 'other@college.edu', class_section: 'CSE-A', password: STUDENT_PASSWORD });
     assert.equal(dupRoll.status, 409);
 
-    // A second student sets a different password; neither student's password opens the other's account.
+    // Each student has their own password: one student's password never opens another account.
     const second = await fac.client.post('/api/faculty/students', {
-      name: 'Meera Nair', roll_number: '21X1A0502', email: '21x1a0502@college.edu', class_section: 'CSE-A',
+      name: 'Meera Nair', roll_number: '21X1A0502', email: '21x1a0502@college.edu', class_section: 'CSE-A', password: 'Meera-Pass-2026',
     });
     assert.equal(second.status, 201);
-    const sc1 = await new Client(base).post('/api/auth/student/login', { email: '21x1a0502@college.edu', password: 'Meera-Pass-2026', confirm_password: 'Meera-Pass-2026' });
-    assert.equal(sc1.status, 200);
-    assert.equal(sc1.data.first_login, true);
-    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0502@college.edu', password: 'Ravi-Pass-2026' })).status, 401);
+    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0502@college.edu', password: 'Meera-Pass-2026' })).status, 200);
+    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0502@college.edu', password: STUDENT_PASSWORD })).status, 401);
     assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Meera-Pass-2026' })).status, 401);
 
-    // There is no reset-password endpoint: a set password can never be put back into "first sign-in".
-    const reset = await fac.client.post(`/api/faculty/students/${sid}/reset-password`);
-    assert.equal(reset.status, 404);
-    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-Pass-2026' })).status, 200);
-    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Replaced-Pass-2026', confirm_password: 'Replaced-Pass-2026' })).status, 401);
+    // Faculty change a student's password whenever needed: the old one stops working at
+    // once and the student's open sessions are signed out.
+    const changed = await fac.client.put(`/api/faculty/students/${sid}/password`, { password: 'Ravi-NewPass-2026' });
+    assert.equal(changed.status, 200, JSON.stringify(changed.data));
+    assert.equal(changed.data.ok, true);
+    assert.ok(!('password' in changed.data) && !('password' in changed.data.student), 'the new password is never returned');
+    assert.equal((await sc.get('/api/student/dashboard')).status, 401, 'open sessions are revoked');
+    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: STUDENT_PASSWORD })).status, 401, 'old password rejected');
+    const relog = new Client(base);
+    assert.equal((await relog.post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-NewPass-2026' })).status, 200);
+    assert.equal((await relog.get('/api/student/dashboard')).status, 200);
+    const stored2 = app.db.prepare('SELECT password_hash FROM students WHERE id = ?').get(sid).password_hash;
+    assert.notEqual(stored2, stored.password_hash, 'a fresh salt+hash is stored');
+
+    // Reset validation: required, length 8–128, only the student's own faculty may change it.
+    assert.equal((await fac.client.put(`/api/faculty/students/${sid}/password`, {})).status, 400);
+    assert.equal((await fac.client.put(`/api/faculty/students/${sid}/password`, { password: 'short' })).status, 400);
+    assert.equal((await fac.client.put(`/api/faculty/students/${sid}/password`, { password: 'x'.repeat(129) })).status, 400);
+    assert.equal((await fac.client.put('/api/faculty/students/99999/password', { password: 'Whatever-Pass-26' })).status, 404);
+    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-NewPass-2026' })).status, 200, 'a refused change leaves the password as it was');
+    const oldResetPath = await fac.client.post(`/api/faculty/students/${sid}/reset-password`);
+    assert.equal(oldResetPath.status, 404);
 
     // Deactivate / reactivate
     const off = await fac.client.patch(`/api/faculty/students/${sid}`, { is_active: false });
     assert.equal(off.status, 200);
     assert.equal(off.data.student.is_active, false);
-    assert.equal((await sc.get('/api/student/dashboard')).status, 401);
-    const blocked = await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-Pass-2026' });
+    assert.equal((await relog.get('/api/student/dashboard')).status, 401);
+    const blocked = await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-NewPass-2026' });
     assert.equal(blocked.status, 403);
     await fac.client.patch(`/api/faculty/students/${sid}`, { is_active: true });
-    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-Pass-2026' })).status, 200);
+    assert.equal((await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: 'Ravi-NewPass-2026' })).status, 200);
 
     // Edit name / section
     const edited = await fac.client.patch(`/api/faculty/students/${sid}`, { name: 'Ravi K.', class_section: 'CSE-B' });
@@ -552,7 +805,10 @@ describe('faculty: student accounts', () => {
     const sid = stu.record.id;
 
     assert.equal((await facB.client.patch(`/api/faculty/students/${sid}`, { name: 'Hacked' })).status, 404);
+    assert.equal((await facB.client.put(`/api/faculty/students/${sid}/password`, { password: 'Hijack-Pass-2026' })).status, 404);
     assert.equal((await facB.client.post(`/api/faculty/students/${sid}/reset-password`)).status, 404);
+    const stillWorks = await new Client(base).post('/api/auth/student/login', { email: '21x1a0501@college.edu', password: stu.password });
+    assert.equal(stillWorks.status, 200, 'another faculty member could not change the password');
     const dashB = await facB.client.get('/api/faculty/dashboard');
     assert.equal(dashB.data.students.length, 0);
   });

@@ -3,9 +3,22 @@ import { json } from '../http.js';
 import { bodyOf, HttpError, iso, reqEmail, reqString, toId } from '../util.js';
 import { ensureEmailAvailable } from '../users.js';
 
+/**
+ * Administrator API.
+ *
+ * Every administrator owns one college: the faculty accounts they created
+ * (`faculty.created_by_admin_id`), and through those the faculty members'
+ * students and exams. All queries below are scoped to `ctx.user.id`, so
+ * administrators never see or manage each other's accounts.
+ */
 export function registerAdminRoutes(router, { db, now }) {
   router.get('/api/admin/dashboard', requireRole('admin'), (ctx) => {
-    const faculty = db.prepare('SELECT id, name, email, is_active, created_at FROM faculty ORDER BY created_at DESC, id DESC').all();
+    const adminId = ctx.user.id;
+    const faculty = db.prepare(`
+      SELECT id, name, email, is_active, created_at FROM faculty
+      WHERE created_by_admin_id = ?
+      ORDER BY created_at DESC, id DESC
+    `).all(adminId);
     const studentCountStmt = db.prepare('SELECT COUNT(*) AS c FROM students WHERE faculty_id = ?');
     const examCountStmt = db.prepare('SELECT COUNT(*) AS c FROM exams WHERE faculty_id = ?');
     const classesStmt = db.prepare(`
@@ -42,15 +55,31 @@ export function registerAdminRoutes(router, { db, now }) {
       })),
     }));
 
+    // Everything in the statistics is limited to this administrator's own college.
+    const ownedStudents = db.prepare(`
+      SELECT COUNT(*) AS c FROM students s JOIN faculty f ON f.id = s.faculty_id WHERE f.created_by_admin_id = ?
+    `).get(adminId).c;
+    const ownedExams = db.prepare(`
+      SELECT COUNT(*) AS c FROM exams e JOIN faculty f ON f.id = e.faculty_id WHERE f.created_by_admin_id = ?
+    `).get(adminId).c;
+    const ownedLive = db.prepare(`
+      SELECT COUNT(*) AS c FROM exams e JOIN faculty f ON f.id = e.faculty_id WHERE f.created_by_admin_id = ? AND e.status = 'live'
+    `).get(adminId).c;
+
     const stats = {
       faculty_total: out.length,
       faculty_active: out.filter((f) => f.is_active).length,
-      students_total: db.prepare('SELECT COUNT(*) AS c FROM students').get().c,
-      exams_total: db.prepare('SELECT COUNT(*) AS c FROM exams').get().c,
-      live_exams: db.prepare("SELECT COUNT(*) AS c FROM exams WHERE status = 'live'").get().c,
+      students_total: ownedStudents,
+      exams_total: ownedExams,
+      live_exams: ownedLive,
     };
 
-    return json(ctx.res, 200, { stats, faculty: out, server_now: ctx.now });
+    return json(ctx.res, 200, {
+      admin: { id: adminId, name: ctx.user.name, username: ctx.user.username, college: ctx.user.college || '' },
+      stats,
+      faculty: out,
+      server_now: ctx.now,
+    });
   });
 
   router.post('/api/admin/faculty', requireRole('admin'), (ctx) => {
@@ -60,7 +89,8 @@ export function registerAdminRoutes(router, { db, now }) {
     ensureEmailAvailable(db, email);
 
     // No password is issued: the faculty member chooses their own password the
-    // first time they sign in (password_hash starts NULL).
+    // first time they sign in (password_hash starts NULL). The new account
+    // belongs to the administrator who created it.
     const ts = iso(now());
     const res = db.prepare(`
       INSERT INTO faculty (name, email, password_hash, is_active, created_by_admin_id, created_at, updated_at)
@@ -74,7 +104,8 @@ export function registerAdminRoutes(router, { db, now }) {
 
   router.patch('/api/admin/faculty/:id', requireRole('admin'), (ctx) => {
     const id = toId(ctx.params.id);
-    const row = db.prepare('SELECT * FROM faculty WHERE id = ?').get(id);
+    // Only faculty belonging to this administrator's college can be managed.
+    const row = db.prepare('SELECT * FROM faculty WHERE id = ? AND created_by_admin_id = ?').get(id, ctx.user.id);
     if (!row) throw new HttpError(404, 'NOT_FOUND', 'Faculty account not found.');
     const body = bodyOf(ctx);
     if (typeof body.is_active !== 'boolean') throw new HttpError(400, 'VALIDATION_ERROR', 'is_active must be true or false.', { field: 'is_active' });

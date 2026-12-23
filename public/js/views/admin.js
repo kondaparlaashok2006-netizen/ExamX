@@ -44,12 +44,13 @@ export async function adminDashboardView(root, ctx) {
 
   function paint() {
     const s = data.stats;
+    const college = (data.admin && data.admin.college) || '';
     root.innerHTML = shell({
       role: 'admin',
       active: 'faculty',
-      eyebrow: 'Administration',
+      eyebrow: college ? `Administration · ${college}` : 'Administration',
       title: 'Faculty accounts',
-      subtitle: 'Create faculty accounts and control who can sign in. Deactivating a faculty member signs them out immediately.',
+      subtitle: 'Create faculty accounts for your college and control who can sign in. Deactivating a faculty member signs them out immediately.',
       actions: `<button type="button" class="btn btn-primary" id="new-faculty">${icon('plus', 16)} New faculty</button>`,
       content: `
         <div class="stat-grid stat-grid-3">
@@ -61,7 +62,7 @@ export async function adminDashboardView(root, ctx) {
           <div class="card-head">
             <div>
               <h2 class="card-title">All faculty</h2>
-              <p class="card-sub">Faculty create students and exams inside their own workspace; you keep read-only oversight.</p>
+              <p class="card-sub">Faculty create students and exams inside their own workspace; you keep read-only oversight${college ? ' — only for your college' : ''}.</p>
             </div>
           </div>
           <div id="faculty-table">${facultyTable(data.faculty)}</div>
@@ -231,12 +232,13 @@ export async function adminOversightView(root, ctx) {
       </section>`).join('')
     : emptyBlock({ iconName: 'users', title: 'No faculty accounts yet', text: 'Once the administrator creates faculty accounts, their classes and exams will appear here.' });
 
+  const college = (data.admin && data.admin.college) || '';
   root.innerHTML = shell({
     role: 'admin',
     active: 'oversight',
-    eyebrow: 'Administration',
+    eyebrow: college ? `Administration · ${college}` : 'Administration',
     title: 'Oversight',
-    subtitle: 'A high-level, read-only view of every faculty member’s classes and exams.',
+    subtitle: `A high-level, read-only view of every faculty member’s classes and exams${college ? ' in your college' : ''}.`,
     content: `
       <div class="notice notice-info">${icon('eye', 18)}<div><b>Read-only.</b> Oversight shows classes and exams at a glance — not student accounts, answers or grades.</div></div>
       <div class="oversight-list">${cards}</div>

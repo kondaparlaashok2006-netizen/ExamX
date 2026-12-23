@@ -14,14 +14,23 @@
  * API: `db.exec(sql)` and `db.prepare(sql).get/all/run(...params)`.
  *
  * Accounts & passwords:
- *   There are NO hard-coded or preset passwords anywhere. Every account —
- *   the administrator, each faculty member and each student — is created with
- *   `password_hash = NULL`. The very first time that account signs in, the
- *   password entered becomes its permanent password (`password_set_at` marks
- *   the moment); from then on the saved password is required. Nothing in the
- *   application can put an account back into the "no password yet" state.
- *
- *   The administrator account is fixed: username `admin`, created at boot.
+ *   There are NO hard-coded or preset passwords anywhere.
+ *   - Administrators: one administrator account exists per college, each with its
+ *     own username (admin, admin1, admin2 …) and its own password. Boot creates
+ *     the bootstrap account `admin` (no password yet); further administrators are
+ *     added by the operator with `npm run admin:create -- --username admin1`.
+ *     Every administrator starts with `password_hash = NULL`, and the password
+ *     entered at the very first sign-in becomes that account's permanent
+ *     password (`password_set_at` marks the moment). Administrators are fully
+ *     separate: each one owns the faculty accounts they created, and with them
+ *     those faculty members' students and exams. No administrator can see or
+ *     manage another administrator's college.
+ *   - Faculty: created by an administrator with `password_hash = NULL`; the
+ *     first sign-in chooses the faculty member's own permanent password.
+ *   - Students: created by their faculty member WITH a password chosen by the
+ *     faculty member (stored as a hash). Faculty can set a new password for a
+ *     student at any time. (Accounts from older builds with no password yet
+ *     keep the one-time first sign-in.)
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +39,7 @@ import { createDbBridge } from './db-bridge.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_DATA_DIR = path.join(__dirname, '..', 'data', 'pgdata');
 
-/** Fixed administrator username — the only administrator account. */
+/** Bootstrap administrator username — created at boot when missing; more admins come from scripts/create-admin.js. */
 export const ADMIN_USERNAME = 'admin';
 
 const SCHEMA = `
@@ -39,6 +48,7 @@ CREATE TABLE IF NOT EXISTS admins (
   username        TEXT NOT NULL,
   name            TEXT NOT NULL,
   email           TEXT,
+  college         TEXT,
   password_hash   TEXT,
   password_set_at TEXT,
   created_at      TEXT NOT NULL
@@ -150,6 +160,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_faculty_admin ON faculty(created_by_admin_id);
 CREATE INDEX IF NOT EXISTS idx_students_faculty ON students(faculty_id);
 CREATE INDEX IF NOT EXISTS idx_exams_faculty ON exams(faculty_id);
 CREATE INDEX IF NOT EXISTS idx_questions_exam ON exam_questions(exam_id);
@@ -169,6 +180,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
  */
 const MIGRATIONS = `
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS username TEXT;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS college TEXT;
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS password_set_at TEXT;
 ALTER TABLE admins ALTER COLUMN password_hash DROP NOT NULL;
 ALTER TABLE admins ALTER COLUMN email DROP NOT NULL;
@@ -179,6 +191,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_admins_username_lower ON admins (lower(user
 
 ALTER TABLE faculty ADD COLUMN IF NOT EXISTS password_set_at TEXT;
 ALTER TABLE faculty ALTER COLUMN password_hash DROP NOT NULL;
+-- Faculty created before colleges were separated belong to the original administrator.
+UPDATE faculty SET created_by_admin_id = (SELECT MIN(id) FROM admins) WHERE created_by_admin_id IS NULL;
 
 ALTER TABLE students ADD COLUMN IF NOT EXISTS password_set_at TEXT;
 ALTER TABLE students ALTER COLUMN password_hash DROP NOT NULL;
@@ -216,8 +230,10 @@ const BOOT_LOCK_KEY = 1163411790;
  * options:
  *   url          explicit PostgreSQL connection string (wins over target)
  *
- * Boot always makes sure the fixed administrator account (`admin`) exists. It
+ * Boot makes sure the bootstrap administrator account (`admin`) exists. It
  * starts with no password: the first person to sign in as `admin` sets it.
+ * Other administrators (one per college) are added with scripts/create-admin.js
+ * and are completely independent of `admin` and of each other.
  */
 export function openDb(target, { url } = {}) {
   let config;
@@ -252,10 +268,10 @@ export function openDb(target, { url } = {}) {
       db.exec(SCHEMA);
       db.exec(MIGRATIONS);
 
-      // Ensure the one fixed administrator account exists — with no password.
+      // Ensure the bootstrap administrator account exists — with no password.
       const existing = db.prepare('SELECT id FROM admins WHERE lower(username) = ?').get(ADMIN_USERNAME);
       if (!existing) {
-        db.prepare('INSERT INTO admins (username, name, email, password_hash, created_at) VALUES (?, ?, NULL, NULL, ?)')
+        db.prepare('INSERT INTO admins (username, name, email, college, password_hash, created_at) VALUES (?, ?, NULL, NULL, NULL, ?)')
           .run(ADMIN_USERNAME, 'ExamX Administrator', new Date().toISOString());
       }
       db.exec('COMMIT');

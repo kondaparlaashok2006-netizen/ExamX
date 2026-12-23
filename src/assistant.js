@@ -74,10 +74,9 @@ const TOPICS = [
     id: 'password',
     roles: ['student', 'faculty'],
     match: /\b(password|passcode|forgot|reset|first (login|sign[- ]?in)|sign in|sign-in|log in|login|username|credential|account locked|can'?t sign|cannot sign)\b/i,
-    reply: (u) => {
-      const roleText = u && u.role === 'faculty' ? 'Faculty' : 'Student';
-      return `Signing in and your password:\n• There are no preset or default passwords. Every ${roleText.toLowerCase()} account starts with no password.\n• The first time you sign in, type the password you want (at least 8 characters), then type it again to confirm it. That password becomes your permanent password for this account.\n• This first-time step happens only once per account. After that, ExamX asks for your saved password every time — it can’t be reopened or re-triggered.\n• Passwords are stored as salted scrypt hashes and can’t be viewed by anyone, including me.\n• If you’ve forgotten your password, contact your administrator; it can’t be recovered from this chat.`;
-    },
+    reply: (u) => (u && u.role === 'faculty'
+      ? `Signing in and your password:\n• Your administrator creates your faculty account without a password.\n• The first time you sign in, type the password you want (at least 8 characters), then type it again to confirm it. That password becomes your permanent password for this account.\n• This first-time step happens only once per account. After that, ExamX asks for your saved password every time — it can’t be reopened or re-triggered.\n• Passwords are stored as salted scrypt hashes and can’t be viewed by anyone, including me.\n• If you’ve forgotten your password, contact your administrator; it can’t be recovered from this chat.`
+      : `Signing in and your password:\n• Your faculty member chooses your password when they add you to the class list — they keep it, and they can change it for you at any time.\n• Sign in with your college email (or your roll number) and that password.\n• Passwords are stored as salted scrypt hashes and can’t be viewed by anyone, including me.\n• If you’ve forgotten your password, ask your faculty member — they can set a new one for you from the Students page.`),
   },
   {
     id: 'deactivated',
@@ -173,7 +172,7 @@ const TOPICS = [
     id: 'faculty-students',
     roles: ['faculty'],
     match: /\b(student|students|enrol|enroll|roll number|class section|class \/ section|roster|add (a )?student|deactivate|reactivate|student account)\b/i,
-    reply: () => `Students page (left sidebar):\n• “Add student” needs the full name, roll number, class / section and college email. No password is issued — the student chooses their own password the first time they sign in, and it becomes permanent. You never see or set it.\n• Students can’t register themselves; only you can add them to your class list.\n• “Edit” changes the name or class / section (changing the section changes which exams the student sees).\n• “Deactivate” signs the student out and blocks sign-in until you reactivate them; submitted work is kept. The search box filters by name, roll number, email or section.`,
+    reply: () => `Students page (left sidebar):\n• “Add student” needs the full name, roll number, class / section, college email and a password you choose (at least 8 characters). The student signs in with that password straight away — there is no separate first-sign-in step.\n• The password is stored only as a salted hash and can’t be viewed again — if a student forgets it, use “Password” on their row to set a new one. The old password stops working immediately and the student is signed out.\n• Students can’t register themselves; only you can add them to your class list.\n• “Edit” changes the name or class / section (changing the section changes which exams the student sees).\n• “Deactivate” signs the student out and blocks sign-in until you reactivate them; submitted work is kept. The search box filters by name, roll number, email or section.`,
   },
   {
     id: 'faculty-violations',
@@ -191,7 +190,7 @@ const TOPICS = [
     id: 'faculty-student-password',
     roles: ['faculty'],
     match: /\b(student|students|they|their)\b[\s\S]*\b(password|forgot|sign in|login)\b/i,
-    reply: () => `Students choose their own password the first time they sign in to their account — no password is generated or shown when you add them. Because it’s stored only as a salted hash, nobody can look it up, and the first-sign-in step can’t be reopened. A student who has forgotten their password should contact the administrator.`,
+    reply: () => `You keep your students’ passwords. When you add a student you choose their password (at least 8 characters) and they sign in with it straight away. Use “Password” on a student’s row to set a new one whenever needed: the old password stops working immediately and the student’s open sessions are signed out. Passwords are stored only as salted hashes, so an existing password can’t be looked up — setting a new one is the way to help a student who has forgotten theirs.`,
   },
 ];
 

@@ -1,8 +1,9 @@
 import { requireRole, revokeUserSessions } from '../auth.js';
+import { hashPassword } from '../crypto.js';
 import { examQuestions, publicExam, publicSubmission, submissionViolations } from '../exams.js';
 import { json } from '../http.js';
 import {
-  bodyOf, HttpError, iso, reqDate, reqEmail, reqInt, reqString, toId, tx,
+  bodyOf, HttpError, iso, reqDate, reqEmail, reqInt, reqPassword, reqString, toId, tx,
 } from '../util.js';
 import { ensureEmailAvailable } from '../users.js';
 
@@ -260,21 +261,41 @@ export function registerFacultyRoutes(router, { db, now }) {
     }
     const email = reqEmail(body.email, 'email', 'Student email');
     const class_section = reqString(body.class_section, 'class_section', 'Class / section', { max: 60 });
+    // The faculty member chooses the student's password and keeps it: the
+    // student signs in with it straight away. Only a salted hash is stored, and
+    // the password is never returned by the API.
+    const password = reqPassword(body.password, 'password', 'Password');
     ensureEmailAvailable(db, email);
 
     const dup = db.prepare('SELECT id FROM students WHERE faculty_id = ? AND roll_number = ?').get(ctx.user.id, roll_number);
     if (dup) throw new HttpError(409, 'ROLL_TAKEN', 'A student with this roll number already exists in your class list.', { field: 'roll_number' });
 
-    // No password is issued: the student chooses their own password the first
-    // time they sign in (password_hash starts NULL).
     const ts = iso(now());
     const res = db.prepare(`
-      INSERT INTO students (faculty_id, name, roll_number, email, password_hash, class_section, is_active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, NULL, ?, 1, ?, ?)
-    `).run(ctx.user.id, name, roll_number, email, class_section, ts, ts);
+      INSERT INTO students (faculty_id, name, roll_number, email, password_hash, password_set_at, class_section, is_active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(ctx.user.id, name, roll_number, email, hashPassword(password), ts, class_section, ts, ts);
 
     const row = db.prepare('SELECT * FROM students WHERE id = ?').get(Number(res.lastInsertRowid));
     return json(ctx.res, 201, { student: publicStudent(row) });
+  });
+
+  /**
+   * Change a student's password (the faculty member keeps the password and can
+   * replace it whenever needed). The old password stops working immediately and
+   * the student's open sessions are signed out.
+   */
+  router.put('/api/faculty/students/:id/password', staff, (ctx) => {
+    const id = toId(ctx.params.id);
+    ownStudent(db, ctx.user.id, id);
+    const body = bodyOf(ctx);
+    const password = reqPassword(body.password, 'password', 'Password');
+    const ts = iso(now());
+    db.prepare('UPDATE students SET password_hash = ?, password_set_at = ?, updated_at = ? WHERE id = ?')
+      .run(hashPassword(password), ts, ts, id);
+    revokeUserSessions(db, 'student', id);
+    const fresh = db.prepare('SELECT * FROM students WHERE id = ?').get(id);
+    return json(ctx.res, 200, { ok: true, student: publicStudent(fresh), password_changed_at: ts });
   });
 
   router.patch('/api/faculty/students/:id', staff, (ctx) => {

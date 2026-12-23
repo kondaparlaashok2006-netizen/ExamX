@@ -2,7 +2,7 @@
 
 ExamX is a self-contained online essay examination platform with three roles — **Admin**, **Faculty** and **Student** — built on Node.js and **PostgreSQL**. Passwords are hashed with scrypt, sessions are server-side and cookie-based, the exam clock is server-authoritative, integrity monitoring auto-submits at the violation threshold, and grading is released to a whole class at once.
 
-There is **no public sign-up** and **no preset or default password anywhere in the code or database**: the Admin account is the fixed username `admin`, the Admin creates Faculty accounts, and Faculty enrol Students. **Every account — admin, each faculty member, each student — is created without a password; the very first sign-in of that account sets whatever password is entered as its permanent password, exactly once.** Afterwards the saved password is required and the first-sign-in step can never be reopened.
+It supports **many colleges side by side**: every **administrator owns one college** — their own faculty accounts, and through them that college's students and exams — and no administrator can see or manage another administrator's college. There is **no public sign-up** and **no preset or default password anywhere in the code or database**: the bootstrap administrator is username `admin` (created at boot with no password), more administrators are added with `npm run admin:create -- --username admin1`, the Admin creates Faculty accounts, and Faculty enrol Students **with a password the faculty member chooses and keeps** (and can change any time). The first sign-in of an administrator or faculty account sets its permanent password exactly once.
 
 A small floating **ExamX Assistant** chat is available to students and faculty for platform-usage help (never another user's answers, marks or private data; never exam answers or help during an active exam). Every page ends with the small footer credit “© ExamX — built by NIGHT”.
 
@@ -19,23 +19,47 @@ npm start            # → http://localhost:3000
 
 With no `DATABASE_URL` configured, ExamX stores its data in an embedded PostgreSQL database (PGlite) under `data/pgdata` so you can run it locally with no setup. **For any real deployment, point `DATABASE_URL` at a managed PostgreSQL server** (see [Database](#database-postgresql)).
 
-### First sign-in sets the password (runs once per account)
+### Accounts and passwords
 
-No account ever has a preset or hard-coded password — not the administrator, not faculty, not students.
+No account ever has a preset or hard-coded password.
 
-- **Admin**: the one fixed administrator account is username **`admin`**, created at boot with `password_hash = NULL` and no email. Open `/admin/login`, enter username `admin` and the password you want, then confirm it. That password becomes the admin password permanently. The old `/admin/setup` wizard, setup codes and `meta` table no longer exist.
+- **Administrators — one per college, fully separate.** Each administrator has their own username (`admin`, `admin1`, `admin2` …) and their own password. Boot creates the bootstrap account **`admin`** with `password_hash = NULL`; add further administrators from the server terminal with:
+
+  ```bash
+  npm run admin:create -- --username admin1 --name "Sunita Rao" --college "Sunrise Institute of Technology"
+  ```
+
+  Every administrator signs in at `/admin/login`, creates and manages only the faculty accounts they created, and sees only those faculty members' students and exams. Each administrator's dashboard stats and read-only oversight cover only their own college; `PATCH /api/admin/faculty/:id` answers 404 for another administrator's faculty.
+- **Admin and Faculty first sign-in (once per account).** An administrator (`admin` or one created with `admin:create`) or a faculty account starts with `password_hash = NULL`. The first sign-in at `/admin/login` or `/faculty/login` — password typed, then confirmed — saves that password as the account's permanent password. The old `/admin/setup` wizard, setup codes and `meta` table no longer exist.
 - **Faculty**: when the Admin creates a faculty account (name + email only, no password is set or shown), the faculty member signs in at `/faculty/login` with their email; the first password they enter (confirmed) becomes their password.
-- **Students**: when faculty add a student (name, roll number, class/section, email — no password), the student signs in at `/student/login` with their email or roll number; the first password they enter (confirmed) becomes their password.
+- **Students — the faculty member sets and keeps the password.** When faculty add a student they type the password (8–128 characters) along with name, roll number, class/section and email. The student signs in at `/student/login` with their email or roll number and that password straight away — there is no first-sign-in step for students. Faculty can change a student's password at any time with **Password** on the student's row (`PUT /api/faculty/students/:id/password`): the old password stops working immediately and the student's open sessions are signed out. Only a salted scrypt hash is stored — the password can be set and reset, never viewed.
 
-How the one-time rule is enforced on the server (`POST /api/auth/:role/login`):
+How the rules are enforced on the server (`POST /api/auth/:role/login`, `PUT /api/faculty/students/:id/password`):
 
 - an account whose `password_hash` is `NULL` goes through the first-sign-in path: `409 PASSWORD_SETUP_REQUIRED` without a confirmation, `400 PASSWORD_MISMATCH` if the confirmation differs, `400 VALIDATION_ERROR` for passwords under 8 characters — nothing is saved until a valid password + confirmation arrives;
 - the password is saved with a guarded `UPDATE … WHERE password_hash IS NULL`, which flips `password_hash` from `NULL` to a salted scrypt hash and records `password_set_at`; a session is created in the same request and the response carries `first_login: true`;
-- from then on the account is a normal account: the saved password is required, wrong passwords answer `401 INVALID_CREDENTIALS`, and sending a confirmation does nothing. **Nothing in the application ever sets `password_hash` back to `NULL`**, and the old faculty "reset password" endpoint/button were removed — so there is no way to trigger "first login" again and replace the password;
-- deactivated faculty/students cannot claim a first sign-in (`403 ACCOUNT_DISABLED`) until reactivated;
+- from then on the account is a normal account: the saved password is required, wrong passwords answer `401 INVALID_CREDENTIALS`, and sending a confirmation does nothing. **The login route never sets `password_hash` back to `NULL`**, so there is no way to trigger "first login" again through the login form;
+- deactivated faculty/students cannot sign in (`403 ACCOUNT_DISABLED`) until reactivated;
+- students get their password from their faculty member when created (required, 8–128 characters, stored as a salted scrypt hash and never returned by the API). Changing it replaces the hash, updates `password_set_at`, revokes the student's sessions, and only works for a student of the signed-in faculty member (another faculty member gets 404). Student accounts from older builds that still have `password_hash = NULL` keep the one-time first sign-in;
 - passwords are only ever stored as salted scrypt hashes (`scrypt$16384$8$1$…`); nobody can read them back.
 
-Operator recovery: `npm run admin:reset` writes a new password hash for username `admin` directly (generated strong password printed once, or `-- --password "…"`, optional `-- --name "…"`) and signs every administrator session out. It never clears a password, so it cannot reopen first sign-in either.
+Operator tools (database from `--db`, then `DATABASE_URL`, then `data/pgdata`):
+
+- `npm run admin:create -- --username admin1 [--name "…"] [--college "…"]` — adds a separate administrator who chooses their password at first sign-in.
+- `npm run admin:reset [-- --username admin1] [-- --password "…"]` — writes a new password hash for `admin` (default) or the named administrator (generated strong password printed once, or `-- --password "…"`) and signs that administrator's sessions out. Never clears a password, so it cannot reopen first sign-in.
+
+### Sample data (`npm run seed:demo`)
+
+`npm run seed:demo` fills a database with one sample college for showing ExamX — safe to re-run (anything that already exists is left untouched). It creates a separate administrator (`admin1`), one faculty member, two students (with faculty-set passwords) and one live essay exam:
+
+| Role | Sign in at | Username / email | Password |
+| --- | --- | --- | --- |
+| Administrator — Sunrise Institute of Technology | `/admin/login` | `admin1` | `Admin1@ExamX` |
+| Faculty — Dr. Meera Krishnan | `/faculty/login` | `meera.krishnan@sunrise.edu` | `Faculty1@ExamX` |
+| Student — Aarav Sharma (`CS23-014`, section `CS-301`) | `/student/login` | `aarav.sharma@sunrise.edu` (or `CS23-014`) | `Student1@ExamX` |
+| Student — Sita Reddy (`CS23-015`, section `CS-301`) | `/student/login` | `sita.reddy@sunrise.edu` (or `CS23-015`) | `Student2@ExamX` |
+
+The live exam is **“CS301 · Midterm Essay”** (Computer Science, section CS-301): open from 5 minutes before seeding for 24 hours, 45-minute attempts, violation limit 3, two essay questions worth 25 marks. The credentials above are demo values for showing the product — do not reuse them for real accounts. The same demo college is seeded on the hosted instance at **https://examx-mu.vercel.app**.
 
 ### Environment variables
 
@@ -56,10 +80,12 @@ On Vercel only `DATABASE_URL` (required) and `EXAMX_COOKIE_SECURE=1` (recommende
 | --------------------- | ------------------------------------------------------------------------- |
 | `npm start`           | Runs `node server.js`                                                     |
 | `npm run dev`         | `node --watch server.js` (restarts on change)                             |
-| `npm run admin:reset` | Rotates the admin password for username `admin` (prints a strong generated password once, or sets `-- --password …`) and signs admin sessions out; never reopens first sign-in |
+| `npm run admin:create` | Adds a separate administrator (`-- --username admin1 [-- --name "…"] [-- --college "…"]`) who chooses their password at first sign-in; one per college |
+| `npm run admin:reset` | Rotates an administrator password (`admin` by default, or `-- --username admin1`): prints a strong generated password once, or sets `-- --password …`), and signs that administrator's sessions out; never reopens first sign-in |
+| `npm run seed:demo` | Seeds one sample college — administrator `admin1`, a faculty member, two students and a live exam (safe to re-run; demo credentials in the table above) |
 | `npm run db:import`   | One-time import of an old ExamX 1.0 SQLite database (`-- --from data/examx.db --to <dir|url>`) into PostgreSQL |
-| `npm test`            | API/integration test suite (`node --test tests/api.test.js`, 41 tests)  |
-| `npm run test:e2e`    | Full browser walkthrough with Playwright + Microsoft Edge (36 steps)    |
+| `npm test`            | API/integration test suite (`node --test tests/api.test.js`, 44 tests)  |
+| `npm run test:e2e`    | Full browser walkthrough with Playwright + Microsoft Edge (38 steps)    |
 
 The E2E test resolves `playwright` via Node module resolution and launches the installed Edge (`channel: 'msedge'`); it needs Playwright available to the project or globally but does not add it as a project dependency.
 
@@ -108,7 +134,7 @@ The import keeps every id, copies admins, faculty, students, exams, questions, s
 | Vercel serverless entry | `api/index.js` (one function for API + static), `vercel.json` (routes + function config), `.vercelignore` |
 | Backend (API, auth, routes, database schema) | `src/` — `app.js`, `http.js`, `auth.js`, `crypto.js`, `db.js`, `db-bridge.js`, `db-worker.js`, `assistant.js`, `exams.js`, `util.js`, `users.js`, `static.js`, `routes/` |
 | Front-end (vanilla ES modules, no build step) | `public/` — `index.html`, `favicon.svg`, `css/styles.css`, `js/` (`main.js`, `api.js`, `core.js`, `ui.js`, `assistant.js`, `views/`) |
-| Admin reset / recovery tool | `scripts/reset-admin.js` (`npm run admin:reset`) |
+| Operator tools | `scripts/create-admin.js` (`npm run admin:create` — a separate administrator per college), `scripts/reset-admin.js` (`npm run admin:reset`), `scripts/seed-demo.js` (`npm run seed:demo` — sample college for demos) |
 | SQLite → PostgreSQL import | `scripts/import-sqlite.js` (`npm run db:import`) |
 | Hosting examples | `vercel.json` + `api/index.js` (Vercel), `render.yaml` (Render Blueprint: web service + PostgreSQL), `deploy/examx.service` (systemd), `deploy/Caddyfile` (reverse proxy + HTTPS) |
 | Tests | `tests/api.test.js`, `tests/browser.e2e.mjs`, generated screenshots in `tests/screenshots/` |
@@ -259,13 +285,13 @@ Open ports 80 and 443 in the firewall; the app port 3000 stays bound to localhos
 ## What each role can do
 
 ### Admin
-- Sign in with the fixed username `admin`; the first sign-in sets the admin password (confirmed once, permanent afterwards).
-- **Create** Faculty accounts (name + email only — no password is set or shown; the faculty member chooses it on their first sign-in), view them with live counts (students enrolled, exams created), and **deactivate / reactivate** them. Deactivation immediately revokes that faculty member's sessions and blocks their first sign-in too.
-- **Read-only oversight** of every class and exam across the institution — exam state, window, question count, submission counts, violation totals and whether results were released. Admins cannot create, edit, close or grade exams.
-- View every student account created under each faculty member.
+- Every administrator owns one college: their own username (`admin`, `admin1`, `admin2` …) and password. The first sign-in of a new administrator sets their password (confirmed once, permanent afterwards).
+- **Create** Faculty accounts (name + email only — no password is set or shown; the faculty member chooses it on their first sign-in), view them with live counts (students enrolled, exams created), and **deactivate / reactivate** them. Deactivation immediately revokes that faculty member's sessions and blocks their first sign-in too. These lists cover only the signed-in administrator's own college.
+- **Read-only oversight** of every class and exam in their college — exam state, window, question count, submission counts, violation totals and whether results were released. Admins cannot create, edit, close or grade exams, and never see another administrator's college.
+- View every student account created under each faculty member of their college.
 
 ### Faculty
-- Manage **students** in their own workspace: create (name, roll number, class/section; email auto-derived from the roll number if left blank — no password is set or shown), edit, deactivate/reactivate. Each student chooses their own password on their first sign-in. There is **no password reset**: the first-sign-in step can never be reopened, and deactivating revokes the student's active sessions.
+- Manage **students** in their own workspace: create (name, roll number, class/section; email auto-derived from the roll number if left blank; **password you choose**, 8–128 characters), edit, deactivate/reactivate. The student signs in with that password straight away. Use **Password** on a student's row to set a new password whenever needed — the old one stops working immediately and the student's open sessions are signed out. Passwords are stored hashed and can't be viewed; deactivating revokes the student's active sessions.
 - Create **exams**: title, subject, class/section (picked from the sections they already teach or typed fresh), start & end window (datetime), duration in minutes, violation threshold (default 3), and any number of essay questions each with a max-marks value.
 - Lifecycle **draft → live → closed**:
   - Drafts are private and fully editable (including questions).
@@ -337,9 +363,9 @@ PostgreSQL (managed `DATABASE_URL` or embedded PGlite — identical schema). Dat
 
 | Table                 | Purpose / key columns |
 | --------------------- | --------------------- |
-| `admins`              | `username` (fixed `admin`, unique case-insensitively), `name`, `email` (optional), `password_hash` (NULL until first sign-in), `password_set_at` |
-| `faculty`             | `name`, `email`, `password_hash` (NULL until first sign-in), `password_set_at`, `is_active`, `created_by_admin_id` |
-| `students`            | `faculty_id`, `name`, `roll_number`, `email`, `password_hash` (NULL until first sign-in), `password_set_at`, `class_section`, `is_active` — unique `(faculty_id, roll_number)` |
+| `admins`              | `username` (unique case-insensitively — one administrator per college: `admin`, `admin1`, `admin2` …), `name`, `email` (optional), `college` (optional name of the administrator's college), `password_hash` (NULL until first sign-in), `password_set_at` |
+| `faculty`             | `name`, `email`, `password_hash` (NULL until first sign-in), `password_set_at`, `is_active`, `created_by_admin_id` (the administrator whose college this faculty member belongs to) |
+| `students`            | `faculty_id`, `name`, `roll_number`, `email`, `password_hash` (set by the faculty member), `password_set_at`, `class_section`, `is_active` — unique `(faculty_id, roll_number)` |
 | `exams`               | `faculty_id`, `title`, `subject`, `class_section`, `start_at`, `end_at`, `duration_minutes`, `violation_threshold` (default 3), `status` (`draft`/`live`/`closed`), `results_released_at`, `published_at`, `closed_at` |
 | `exam_questions`      | `exam_id`, `position`, `question_text`, `max_marks` |
 | `exam_submissions`    | `exam_id`, `student_id` (unique pair → one attempt), `status` (`in_progress`/`submitted`/`auto_submitted`), `started_at`, `deadline_at`, `submitted_at`, `auto_submitted`, `auto_submit_reason`, `violation_count` |
@@ -348,7 +374,7 @@ PostgreSQL (managed `DATABASE_URL` or embedded PGlite — identical schema). Dat
 | `student_notifications` | `student_id`, `exam_id`, `type` (`exam_started`/`exam_ending_soon`), `created_at` — unique `(student_id, exam_id, type)` so each alert is delivered once |
 | `sessions`            | `token_hash`, `user_type`, `user_id`, `created_at`, `expires_at` |
 
-Emails are unique across faculty and students (case-insensitive); the admin is identified only by username `admin`. Existing databases from earlier builds are upgraded in place at boot (idempotent `ALTER TABLE` migrations: `admins.username` added and set to `admin`, password columns relaxed to nullable, `password_set_at` added; `student_notifications` is a new `CREATE TABLE IF NOT EXISTS`). Deleting a draft exam cascades to its questions; submissions and answers cascade with their parent rows; notification rows cascade with their student and exam.
+Emails are unique across faculty and students (case-insensitive); administrators are identified only by username. Each faculty member belongs to the administrator who created them (`faculty.created_by_admin_id`), which is how each administrator's college is kept separate: students and exams belong to a faculty member, so they stay inside that college. Existing databases from earlier builds are upgraded in place at boot (idempotent `ALTER TABLE` migrations: `admins.username` added and set to `admin`, `admins.college` added, password columns relaxed to nullable, `password_set_at` added, and faculty with no `created_by_admin_id` assigned to the original administrator; `student_notifications` is a new `CREATE TABLE IF NOT EXISTS`). Deleting a draft exam cascades to its questions; submissions and answers cascade with their parent rows; notification rows cascade with their student and exam.
 
 ---
 
@@ -361,7 +387,9 @@ api/
 vercel.json             Vercel routing (all paths → api/index.js, original path restored) + function config (public bundled, data excluded)
 .vercelignore           files the Vercel CLI does not upload (data/, tests/, scripts/, deploy/ …)
 scripts/
-  reset-admin.js        npm run admin:reset — set/rotate the admin password for username `admin` (prints a new one once)
+  create-admin.js       npm run admin:create — add a separate administrator (one per college); first sign-in sets the password
+  reset-admin.js        npm run admin:reset — set/rotate an administrator password (`admin` or `--username admin1`; prints a new one once)
+  seed-demo.js          npm run seed:demo — one sample college: admin1, faculty, two students, a live exam (idempotent)
   import-sqlite.js      npm run db:import — copy an ExamX 1.0 SQLite database into PostgreSQL
 deploy/
   examx.service         systemd unit example (VPS)
@@ -375,7 +403,7 @@ src/
                         createSession / authenticate / requireRole / revokeUserSessions
   crypto.js             scrypt password hashing + verification, random tokens, strong password generator (operator resets)
   db.js                 PostgreSQL schema + idempotent upgrades; opens managed PostgreSQL (DATABASE_URL) or embedded PGlite;
-                        boot logic: ensures the fixed admin account (username `admin`, no password)
+                        boot logic: ensures the bootstrap admin account (username `admin`, no password)
   db-bridge.js          main-thread synchronous API (exec / prepare().get/all/run) over a worker + Atomics.wait
   db-worker.js          worker thread: pg (node-postgres) or PGlite driver, ? → $n, RETURNING id, reconnects
   assistant.js          ExamX Assistant knowledge base (offline, role-aware) + privacy / exam-content guards
@@ -383,10 +411,10 @@ src/
   exams.js              sweepExpired(): auto-submits overdue attempts, closes expired live exams,
                         prunes sessions; serializers (publicSubmission, publicExam, studentExamState)
   users.js              cross-table email uniqueness
-  routes/auth.js        role login with one-time first sign-in password creation, logout, me
-  routes/admin.js       dashboard stats, faculty create/list (no passwords), activate/deactivate
-  routes/faculty.js     students CRUD (no passwords, no reset), exams CRUD + publish/close/delete, submit listing,
-                        grading, release (with blockers), scoping to the owning faculty member
+  routes/auth.js        role login with one-time first sign-in password creation (admin & faculty), logout, me
+  routes/admin.js       dashboard stats + faculty create/list, activate/deactivate — all scoped to the signed-in administrator's college
+  routes/faculty.js     students CRUD with faculty-set passwords (+ PUT …/password to change one), exams CRUD + publish/close/delete,
+                        submit listing, grading, release (with blockers), scoping to the owning faculty member
   routes/student.js     exam list/detail, start/resume, answer autosave, violations, submit,
                         results (gated by results_released_at), exam notifications (started / ending soon)
   routes/assistant.js   POST /api/assistant/chat — students & faculty only, active-exam guard, rate limit
@@ -401,17 +429,17 @@ public/                 vanilla-JS ES-module SPA, no build step
   js/views/…            landing/auth (login + first-sign-in confirm), admin, faculty dashboard, student pages,
                         exam form, exam detail, grading, exam room, results
 tests/
-  api.test.js           41 API/integration tests against an injectable clock
-  browser.e2e.mjs       full Playwright walkthrough (first sign-ins, assistant, fresh deployment), screenshots → tests/screenshots/
+  api.test.js           44 API/integration tests against an injectable clock
+  browser.e2e.mjs       full Playwright walkthrough (first sign-ins, student passwords, separate colleges, assistant, fresh deployment), screenshots → tests/screenshots/
 ```
 
 ### Security model
 
-- **No built-in, preset or default passwords**: nothing in the source code or database contains a password. Every account — the fixed admin username `admin`, each faculty account and each student account — is created with `password_hash = NULL`. The first sign-in sets the password permanently: the chosen password must be confirmed (`409 PASSWORD_SETUP_REQUIRED` / `400 PASSWORD_MISMATCH` / minimum 8 characters) and is stored by a guarded `UPDATE … WHERE password_hash IS NULL` that also records `password_set_at`. From then on the saved password is required; nothing in the app resets `password_hash` to `NULL`, the old reset-password endpoint was removed, and the old setup wizard (`/admin/setup`, setup codes) is gone — so the first-sign-in step can never be re-triggered to replace a password. `npm run admin:reset` is the operator-side recovery path: it writes a new password hash for `admin` and signs all admin sessions out.
+- **No built-in, preset or default passwords**: nothing in the source code or database contains a password. The bootstrap administrator `admin` and every faculty account are created with `password_hash = NULL`; their first sign-in sets the password permanently (chosen password confirmed — `409 PASSWORD_SETUP_REQUIRED` / `400 PASSWORD_MISMATCH` / minimum 8 characters — stored by a guarded `UPDATE … WHERE password_hash IS NULL` that records `password_set_at`). From then on the saved password is required, and the login route never sets `password_hash` back to `NULL`, so the first-sign-in step cannot be re-triggered through the login form; the old setup wizard (`/admin/setup`, setup codes) is gone. Additional administrators are created with `npm run admin:create` (each starts password-less and picks their password at first sign-in). Students never go through first sign-in: their faculty member chooses their password when enrolling them, and can change it later with `PUT /api/faculty/students/:id/password` (old password and sessions die immediately; the stored scrypt hash is replaced — it can never be viewed). Operator-side recovery: `npm run admin:reset` writes a new password hash for an administrator (`admin` by default, or `--username admin1`) and signs that administrator's sessions out.
 - **Passwords** are hashed with scrypt (N=16384, r=8, p=1) with a per-password salt; verification is constant-time.
 - **Sessions** are random 256-bit tokens stored only as SHA-256 hashes in the database, carried in an `HttpOnly`, `SameSite=Lax` cookie with a 24-hour expiry (`Secure` added when `EXAMX_COOKIE_SECURE=1`). Logout deletes the row; deactivation revokes a user's sessions immediately.
-- **Role and route protection** is enforced on the server: every API route sits behind `requireRole('admin' | 'faculty' | 'student')`, and faculty endpoints verify ownership of the exam/student being touched. Client-side guards are only a UX mirror.
-- **Login is role-specific** (`POST /api/auth/:role/login`) — admin signs in with username `admin` only; a faculty account cannot sign in on the student screen. Failed logins are rate limited in memory (8 failures per 10 minutes per role+identifier+IP). Students may sign in with their college email **or** their roll number (case-insensitive; if two students share a roll number, the saved password decides which account is used; with no password set yet and several matching roll numbers the login asks for the college email instead).
+- **Role, college and route protection** is enforced on the server: every API route sits behind `requireRole('admin' | 'faculty' | 'student')`, faculty endpoints verify ownership of the exam/student being touched, and every admin query is scoped to `ctx.user.id` through `faculty.created_by_admin_id` — an administrator can only see or manage their own college's faculty, students and exams. Client-side guards are only a UX mirror.
+- **Login is role-specific** (`POST /api/auth/:role/login`) — each administrator signs in with their own username (`admin`, `admin1` …); a faculty account cannot sign in on the student screen. Failed logins are rate limited in memory (8 failures per 10 minutes per role+identifier+IP). Students may sign in with their college email **or** their roll number (case-insensitive; if two students share a roll number, the saved password decides which account is used; with no password set yet and several matching roll numbers the login asks for the college email instead).
 - **Assistant safety**: the ExamX Assistant is a fixed offline knowledge base with no access to user records; it refuses privacy-sensitive questions, refuses exam answers/subject help, is silent for the entire duration of an active exam attempt, is limited to students and faculty, and is rate limited per user.
 - **CSRF / origin**: mutating API requests with a foreign `Origin` header are rejected with `403 BAD_ORIGIN`; cookies are `SameSite=Lax`.
 - **Headers**: strict CSP (no inline scripts; Google Fonts allowed for typography), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
@@ -428,20 +456,21 @@ tests/
 - **Release checklist** (stricter than the spec's minimum): the exam must be `closed`, have at least one submission, no attempt in progress, and every answer marked. After release, grading is locked (`409 RESULTS_RELEASED`) and the release is final.
 - **Students without an attempt** simply see no result for that exam; they don't block release.
 - **Exam visibility**: a student sees exams created by their own faculty member for their own `class_section` whose status is not `draft`. A live exam before its start time shows as *Not yet open* and cannot be started.
-- **Validation**: marks must be 0..max_marks (2 dp), comments ≤ 2000 chars, answers ≤ 50 000 chars, first-sign-in passwords 8–128 chars, emails valid and globally unique; the violation threshold is at least 1.
-- **First sign-in is per account, once**: a pending account (no password hash) accepts the first confirmed password typed at its role's login screen and saves it permanently; a set account never reopens first sign-in. Deactivated accounts cannot claim it. A password with no confirmation is answered with `409 PASSWORD_SETUP_REQUIRED` so the login form can reveal the “Confirm password” field.
+- **Validation**: marks must be 0..max_marks (2 dp), comments ≤ 2000 chars, answers ≤ 50 000 chars, passwords 8–128 chars, emails valid and globally unique; the violation threshold is at least 1. Student passwords are required when the faculty member adds a student (missing → `400`, field `password`; too short → `400`) and on every password change.
+- **First sign-in is per account, once — for administrators and faculty**: a pending account (no password hash) accepts the first confirmed password typed at its role's login screen and saves it permanently; a set account never reopens first sign-in. Deactivated accounts cannot claim it. A password with no confirmation is answered with `409 PASSWORD_SETUP_REQUIRED` so the login form can reveal the “Confirm password” field. **Students do not use first sign-in**: their password is chosen by their faculty member when they are enrolled (older student accounts with no password yet keep the one-time first sign-in).
+- **Administrators are fully separate**: each administrator owns the faculty accounts they created; a faculty member's students and exams therefore belong to that same college. Another administrator's faculty is answered with `404` on `PATCH /api/admin/faculty/:id`, never listed in dashboards or oversight, and never counted in stats. Login emails stay globally unique across all colleges so sign-in is unambiguous.
 
 ---
 
 ## Tests
 
 ```bash
-npm test             # 41 API tests, ~75 s (each test boots an in-memory PostgreSQL/PGlite instance)
-npm run test:e2e     # 36-step browser walkthrough + screenshots (~2 min)
+npm test             # 44 API tests, ~95 s (each test boots an in-memory PostgreSQL/PGlite instance)
+npm run test:e2e     # 38-step browser walkthrough + screenshots (~2 min)
 ```
 
-- **API suite** (`tests/api.test.js`) boots the app on an in-memory PostgreSQL (PGlite) with an **injectable clock** and covers auth/role guards, the first-sign-in model (fixed username `admin` starts password-less; confirmation required; mismatch/weak passwords refused without saving; password saved once and required afterwards; a second attempt with a confirmation is rejected; reopening the database never resets it; each faculty/student account sets its own password once; deactivated accounts cannot claim), admin faculty management and deactivation, student CRUD, exam lifecycle, scoping, start/resume/one-attempt, autosave locking, violation counting and threshold auto-submit, manual submit, window-end and duration auto-submit sweeps, grading validation and locking, release blockers and release, student results visibility, exam notifications (student-only access, "exam started" once when the window opens, "ending soon" once at exactly 30 minutes before the end, per-section scoping, submitted/in-progress students handled separately, rows persisted in `student_notifications`), the ExamX Assistant (role access, role-aware answers, privacy refusals with real answer/mark data in the database, exam-content refusals, total silence during an active exam and recovery after submit), the Vercel serverless entry (`api/index.js` serves the SPA shell, static files, SPA fallback, 401/403 guards and the full first-login → dashboard flow through one handler; a Vercel deployment without `DATABASE_URL` answers `503 SERVICE_UNAVAILABLE` with a clear message), and that the engine really is PostgreSQL with all tables present.
-- **Browser E2E** (`tests/browser.e2e.mjs`) drives the real UI in headless Edge through the whole story — admin first sign-in sets the password, admin creates faculty (no password) and faculty first sign-in sets theirs, faculty adds two students (no passwords) who each set their own on first login, students ask the assistant (help answered, other students' data refused, assistant hidden and API blocked mid-exam), one student loses violations (paste, blur, tab switch) and is auto-submitted after a reload-resume, the other submits manually, faculty grades and releases, students see results, admin wrong-password rejection after the password is set, footer credit on landing/login/workspaces/exam/not-found, role guards bounce, and a fresh deployment walks through the fixed-username first sign-in and shows the old setup page is gone; the landing check asserts the removed hero points and invitation note are absent and the leaf brand mark is present, and the student dashboard asserts the "Exam started" alert toast arrives; no unexpected console errors occur. Screenshots land in `tests/screenshots/`.
+- **API suite** (`tests/api.test.js`) boots the app on an in-memory PostgreSQL (PGlite) with an **injectable clock** and covers auth/role guards, the first-sign-in model for administrators and faculty (bootstrap username `admin` starts password-less; confirmation required; mismatch/weak passwords refused without saving; password saved once and required afterwards; a second attempt with a confirmation is rejected; reopening the database never resets it; each faculty account sets its own password once; deactivated accounts cannot claim), administrators one per college (separate colleges: scoped dashboards, stats and oversight, 404 on another administrator's faculty, third administrator unaffected; `scripts/create-admin.js` adds `admin2` to a fresh database and it signs in beside the bootstrap admin), the demo seed (`scripts/seed-demo.js` creates `admin1`, faculty, two students and a live exam; idempotent re-run; every demo role signs in and the sample exam can be started), admin faculty management and deactivation, faculty-managed student passwords (required when enrolling, salted scrypt hash never returned, direct sign-in with no first-sign-in step, `PUT …/password` changes it, old password and sessions die immediately, validation and ownership), student CRUD, exam lifecycle, scoping, start/resume/one-attempt, autosave locking, violation counting and threshold auto-submit, manual submit, window-end and duration auto-submit sweeps, grading validation and locking, release blockers and release, student results visibility, exam notifications (student-only access, "exam started" once when the window opens, "ending soon" once at exactly 30 minutes before the end, per-section scoping, submitted/in-progress students handled separately, rows persisted in `student_notifications`), the ExamX Assistant (role access, role-aware answers, privacy refusals with real answer/mark data in the database, exam-content refusals, total silence during an active exam and recovery after submit), the Vercel serverless entry (`api/index.js` serves the SPA shell, static files, SPA fallback, 401/403 guards and the full first-login → dashboard flow through one handler; a Vercel deployment without `DATABASE_URL` answers `503 SERVICE_UNAVAILABLE` with a clear message), and that the engine really is PostgreSQL with all tables present.
+- **Browser E2E** (`tests/browser.e2e.mjs`) drives the real UI in headless Edge through the whole story — admin first sign-in sets the password, admin creates faculty (no password) and faculty first sign-in sets theirs, faculty adds two students with passwords they set, changes one student's password (the interim password works, the old one stops) and sets it back, students ask the assistant (help answered, other students' data refused, assistant hidden and API blocked mid-exam), one student loses violations (paste, blur, tab switch) and is auto-submitted after a reload-resume, the other submits manually, faculty grades and releases, students see results, a second administrator (`admin2`) signs in and sees a separate, empty college, admin wrong-password rejection after the password is set, footer credit on landing/login/workspaces/exam/not-found, role guards bounce, and a fresh deployment walks through the fixed-username first sign-in and shows the old setup page is gone; the landing check asserts the removed hero points and invitation note are absent and the leaf brand mark is present, and the student dashboard asserts the "Exam started" alert toast arrives; no unexpected console errors occur. Screenshots land in `tests/screenshots/`.
 - The `pg` driver path used for managed PostgreSQL was exercised against a PostgreSQL wire-protocol server (`pglite-server`) during development: schema creation, `RETURNING id`, transactions, numeric parsing and error propagation. The complete Vercel bundle was also rebuilt with Vercel's file tracer (`@vercel/nft`) into an isolated directory — containing only the traced files, `public/`, and the traced `pg` driver (no PGlite, no local `data/`) — and run against that server through the same handler checks as the serverless entry test.
 
 ---

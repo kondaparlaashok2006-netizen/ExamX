@@ -41,7 +41,7 @@ function identifierOf(body) {
 
 function profileOf(role, user) {
   if (role === 'admin') {
-    return { id: user.id, role, name: user.name, username: user.username, email: user.email || '' };
+    return { id: user.id, role, name: user.name, username: user.username, email: user.email || '', college: user.college || '' };
   }
   if (role === 'student') {
     return {
@@ -92,7 +92,7 @@ export function registerAuthRoutes(router, { db, now }) {
       role === 'admin' ? 'Incorrect username or password.' : 'Incorrect email or password.',
     );
 
-    // The admin account is always the fixed username `admin`.
+    // Administrators sign in with their own username (admin, admin1, admin2 …).
     let user = role === 'admin'
       ? db.prepare('SELECT * FROM admins WHERE lower(username) = ?').get(identifier)
       : db.prepare(`SELECT * FROM ${TABLES[role]} WHERE email = ?`).get(identifier);

@@ -337,6 +337,9 @@ export function footerCredit() {
 export function shell({ role, active = '', eyebrow = '', title = '', subtitle = '', actions = '', content = '' }) {
   setRole(role);
   const u = state.user || { name: '?', email: '' };
+  const userSub = u.role === 'admin'
+    ? [u.username ? `@${u.username}` : '', u.college || ''].filter(Boolean).join(' · ')
+    : (u.email || '');
   document.title = `${title ? `${title} · ` : ''}ExamX ${ROLE_LABEL[role] || ''}`.trim();
   const nav = (NAV[role] || []).map((item) => `
     <a class="nav-item ${item.key === active ? 'active' : ''}" href="${item.href}" data-link>
@@ -356,7 +359,7 @@ export function shell({ role, active = '', eyebrow = '', title = '', subtitle = 
         <div class="avatar">${esc(initials(u.name))}</div>
         <div class="side-user-meta">
           <div class="side-user-name">${esc(u.name)}</div>
-          <div class="side-user-sub">${esc(u.email || (u.username ? `@${u.username}` : ''))}</div>
+          <div class="side-user-sub">${esc(userSub)}</div>
         </div>
         <button class="side-logout" type="button" data-action="logout" title="Sign out" aria-label="Sign out">${icon('logout', 18)}</button>
       </div>

@@ -204,23 +204,25 @@ async function main() {
     await shot('06b-faculty-assistant');
     await page.click('#assistant-close');
 
-    step('Faculty adds two students; email auto-derives from roll number; no passwords are set');
+    step('Faculty adds two students and sets each password; email auto-derives from roll number');
     await page.click('.nav-item[href="/faculty/students"]');
     await page.waitForSelector('#add-student');
     await page.click('#add-student');
     await page.waitForSelector('#student-form');
-    assert.equal(await page.locator('#as-password').count(), 0, 'faculty never sets a student password');
+    assert.equal(await page.locator('#as-password').count(), 1, 'faculty sets the student password');
+    assert.equal(await page.getAttribute('#as-password', 'type'), 'password');
     await page.fill('#as-name', 'Ravi Kumar');
     await page.fill('#as-roll', '21X1A0501');
     assert.equal(await page.inputValue('#as-email'), '21x1a0501@college.edu', 'email should auto-fill from roll number');
     await page.fill('#as-section', 'CSE-A');
+    await page.fill('#as-password', RAVI_PASS);
     await shot('07-add-student-modal');
     await page.click('.modal-actions [data-x="create"]');
     await page.waitForSelector('.cred-box');
     const raviEmail = (await page.locator('.cred-box .cred-value').nth(0).textContent()).trim();
     assert.equal(raviEmail, '21x1a0501@college.edu');
     assert.equal(await page.locator('.cred-password').count(), 0, 'no password is ever shown');
-    assert.match(await page.textContent('.modal'), /first time this student signs in/i);
+    assert.match(await page.textContent('.modal'), /password you set/i);
     await shot('08-student-credentials');
     await page.click('.modal-actions [data-x="done"]');
 
@@ -230,14 +232,40 @@ async function main() {
     await page.fill('#as-name', 'Sita Reddy');
     await page.fill('#as-roll', '21X1A0502');
     await page.fill('#as-section', 'CSE-A');
+    await page.fill('#as-password', 'SitaPass!23');
     await page.click('.modal-actions [data-x="create"]');
     await page.waitForSelector('.cred-box');
     assert.equal((await page.locator('.cred-box .cred-value').nth(0).textContent()).trim(), '21x1a0502@college.edu');
     await page.click('.modal-actions [data-x="done"]');
     await page.waitForSelector('#students-table tbody tr');
     assert.equal(await page.locator('#students-table tbody tr').count(), 2);
-    assert.equal(await page.locator('[data-st-reset]').count(), 0, 'no password reset control exists');
+    assert.equal(await page.locator('[data-st-pw]').count(), 2, 'each student row has a Password control');
     await shot('09-faculty-students');
+
+    step('Faculty changes a student password, then sets it back — the interim password stops working');
+    await page.locator('#students-table tbody tr:has-text("Sita Reddy") [data-st-pw]').click();
+    await page.waitForSelector('#student-pw-form');
+    await page.fill('#sp-password', 'short');
+    await page.click('.modal-actions [data-x="save"]');
+    await page.waitForSelector('.modal .modal-error:not([hidden])');
+    assert.match(await page.textContent('.modal .modal-error'), /at least 8 characters/i);
+    await page.fill('#sp-password', 'SitaTemp!99');
+    await shot('09b-student-password-modal');
+    await page.click('.modal-actions [data-x="save"]');
+    await page.waitForFunction(() => /Password changed/.test(document.querySelector('.toast-stack')?.textContent || ''));
+    // Check the passwords from the test process (a separate request, not the browser's session).
+    const attempt = async (pw) => (await fetch(`${base}/api/auth/student/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: '21x1a0502@college.edu', password: pw }),
+    })).status;
+    assert.equal(await attempt('SitaPass!23'), 401, 'the old password stopped working');
+    assert.equal(await attempt('SitaTemp!99'), 200, 'the new password works');
+    // Set it back so the rest of the story signs in with the original password.
+    await page.locator('#students-table tbody tr:has-text("Sita Reddy") [data-st-pw]').click();
+    await page.waitForSelector('#student-pw-form');
+    await page.fill('#sp-password', 'SitaPass!23');
+    await page.click('.modal-actions [data-x="save"]');
+    await page.waitForFunction(() => !document.querySelector('.modal-backdrop'));
 
     step('Faculty picks up the new section in the exam form via datalist');
     await page.click('.nav-item[href="/faculty"]');
@@ -319,8 +347,8 @@ async function main() {
     await logout();
 
     /* ---------------------------------------------------------------- student A: Ravi */
-    step('Student Ravi signs in for the first time (sets his own password) and sees only his open exams');
-    await login('student', raviEmail, RAVI_PASS, { first: true });
+    step('Student Ravi signs in with the password his faculty set and sees only his open exams');
+    await login('student', raviEmail, RAVI_PASS);
     await page.waitForURL(/\/student$/);
     await page.waitForSelector('.exam-card');
     assert.equal(await page.locator('.exam-card').count(), 2);
@@ -450,8 +478,8 @@ async function main() {
     await logout();
 
     /* ---------------------------------------------------------------- student B: Sita */
-    step('Student Sita signs in for the first time, starts Exam B, writes both answers, and submits manually');
-    await login('student', '21x1a0502@college.edu', 'SitaPass!23', { first: true });
+    step('Student Sita signs in with the password her faculty set, starts Exam B, writes both answers, and submits manually');
+    await login('student', '21x1a0502@college.edu', 'SitaPass!23');
     await page.waitForURL(/\/student$/);
     await page.waitForSelector(`a[href="/student/exam/${examBId}"]`);
     await page.click(`a[href="/student/exam/${examBId}"]`);
@@ -584,6 +612,18 @@ async function main() {
     assert.match(oversight, /Released/);
     assert.ok(!oversight.includes('Ravi Kumar'), 'oversight must not reveal student names');
     await shot('28-admin-oversight');
+    await logout();
+
+    step('A second administrator owns a separate college: empty dashboard, none of admin’s faculty');
+    app.db.prepare('INSERT INTO admins (username, name, email, college, password_hash, created_at) VALUES (?, ?, NULL, ?, NULL, ?)')
+      .run('admin2', 'Greenwood Administrator', 'Greenwood College', new Date().toISOString());
+    await login('admin', 'admin2', 'Admin2Pass!26', { first: true });
+    await page.waitForURL(/\/admin$/);
+    await page.waitForSelector('#new-faculty');
+    assert.match(await page.textContent('.page-head'), /Administration · Greenwood College/);
+    assert.match(await page.textContent('.side-user-sub'), /@admin2 · Greenwood College/);
+    assert.match(await page.textContent('#faculty-table'), /No faculty accounts yet/);
+    await shot('28b-admin2-separate-college');
     await logout();
 
     /* ---------------------------------------------------------------- results */
