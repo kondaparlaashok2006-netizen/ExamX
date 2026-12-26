@@ -9,8 +9,8 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22.5%2B-339933?style=for-the-badge&logo=node.js&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
 ![Frontend](https://img.shields.io/badge/Frontend-Vanilla_JS-F7DF1E?style=for-the-badge&logo=javascript&logoColor=222)
-![Tests](https://img.shields.io/badge/API_Tests-44-2E8B57?style=for-the-badge)
-![E2E](https://img.shields.io/badge/Browser_E2E-38_Steps-8A2BE2?style=for-the-badge)
+![Tests](https://img.shields.io/badge/API_Tests-27-2E8B57?style=for-the-badge)
+![E2E](https://img.shields.io/badge/Browser_E2E-45_Steps-8A2BE2?style=for-the-badge)
 
 [Overview](#-overview) · [Architecture](#-system-architecture) · [Features](#-features) · [Quick Start](#-quick-start) · [Deployment](#-deployment) · [Security](#-security-model)
 
@@ -24,9 +24,9 @@ ExamX is a self-contained online essay examination platform built with **Node.js
 
 | Role | Responsibility |
 |---|---|
-| 🟥 **Admin** | Owns an isolated college workspace — creates faculty accounts, manages students and reports, and keeps read-only oversight of exams. |
+| 🟥 **Admin** | Owns an isolated college workspace — creates faculty accounts, can change a student's branch, resets passwords, views performance reports and test timeliness, and has read-only oversight of exams. |
 | 🟩 **Faculty** | Manages every student in their branch across years 1–4, creates exams, reviews submissions (typed answers and captured diagram photos), grades answers — manually or in bulk with the grading assistant — and releases results. |
-| 🟨 **Student** | Signs in with the password their faculty member gave them, takes exams for their branch/year/section, writes answers, captures hand-drawn diagrams with the device camera when a question requires one, submits and views results after release. |
+| 🟨 **Student** | Signs in with the password their faculty member gave them, takes exams for their branch and year, writes answers, captures hand-drawn diagrams with the device camera when a question requires one, submits and views results after release. |
 
 ### Core platform principles
 
@@ -57,13 +57,13 @@ flowchart TB
     A --> A2["Activate / deactivate faculty"]
     A --> A3["Branch read-only oversight of classes and exams"]
 
-    F --> F0["List classes taught — subject + year/section"]
+    F --> F0["Add students manually or by bulk file upload"]
     F --> F1["Branch-wide student rosters and student passwords"]
-    F --> F2["Create and publish exams for your subject + class"]
+    F --> F2["Create and publish tests for your branch + year"]
     F --> F3["Review answers, diagram photos and grade (or use the grading assistant)"]
     F --> F4["Release class results"]
 
-    S --> S1["View exams for your branch + year + section"]
+    S --> S1["View exams for your branch + year"]
     S --> S2["Start / resume one attempt in enforced fullscreen"]
     S --> S3["Write autosaved answers and capture diagram photos"]
     S --> S4["View released results"]
@@ -168,6 +168,8 @@ College
 - Create faculty accounts with a name, email, branch, username and password. The faculty member can sign in with either the username or existing email; an admin can reset the password later.
 - View each faculty member's branch and live counts of branch students and created exams.
 - Deactivate or reactivate faculty accounts.
+- Change a student's branch (only an admin can do this) and reset student passwords.
+- View student performance reports and whether faculty tests were on time, late, missed or upcoming.
 - Deactivation immediately revokes the faculty member's active sessions and prevents first sign-in until reactivation.
 - View branch-wide classes, exams, exam windows, question counts, submissions and result-release status — read-only for the administrator's own branch.
 - Admin oversight is **read-only** for exams: Admin cannot create, edit, close or grade exams.
@@ -179,23 +181,26 @@ College
 - Every faculty member in your branch can see and manage all students in that branch, years 1–4, regardless of section or `faculty_assignments`. Other colleges and branches remain inaccessible.
 
 **Student management (shared class roster)**
-- Students belong to a **branch + year + section**, not to one faculty member. Every faculty member teaching that year/section sees and manages the **same roster** — students are never duplicated across faculty.
+- Students belong to a **branch + year + section**, not to one faculty member. Every faculty member in that branch sees and manages the **same roster** — students are never duplicated across faculty.
 - Create students with name, roll number, year, optional email and an optional password the faculty member sets (8–128 characters).
+- **Bulk upload** students from Excel, CSV, PDF or Word: choose the year, enter one common password for everyone in the file, preview and correct the rows, then create the accounts. A sample Excel template and a login list download are available. The branch is always the faculty member's own. Scanned (image-only) PDFs and legacy `.doc` files are not supported.
 - Roll numbers are checked within the college workspace. A repeated roll number across colleges cannot authenticate to the wrong account: password matches disambiguate it, and if credentials match multiple students the login is rejected and the student must use email.
 - Add an email address; if omitted, it is auto-derived from the roll number.
-- Edit, deactivate and reactivate student accounts; editing can move a student to another year/section you teach.
-- **Faculty keep each student's password**: it is stored hashed and can never be viewed, but any faculty member teaching the student's class can change it any time with the **Password** action on the Students page. Changing it signs the student out and the old password stops working immediately.
+- Edit, deactivate and reactivate student accounts; editing can move a student to another year/section.
+- **Faculty keep each student's password**: it is stored hashed and can never be viewed, but any faculty member in the student's branch can change it any time with the **Password** action on the Students page. Changing it signs the student out and the old password stops working immediately.
 - Students never go through first sign-in: they sign in directly with the password their faculty member gave them.
 - Deactivation revokes active student sessions.
 
 **Exam creation and management**
-- Set exam title, subject, year, start time, end time and duration.
+- Type the exam title and subject, choose the year, and set start time, end time and duration. The branch is fixed to the faculty member's branch.
+- Make a test available to the whole branch and year, or only to selected students.
+- Add questions by hand or import them from an Excel, CSV, PDF or Word file.
 - Configure a violation threshold (default: `3`).
 - Set a pass mark for the test, from zero through the sum of its question marks. If omitted by an API client, the backward-compatible default is 40% of the total.
-- Add any number of essay questions and define maximum marks for each.
+- Add any number of essay or multiple-choice questions and define maximum marks for each.
 - Flag any question as **“Requires a diagram photo”** — the student must capture a hand-drawn diagram with their device camera and attach it to that answer.
 - Optionally write a **model / correct answer** per question. It is private to faculty (never included in any student response) and is used by the grading assistant.
-- Students in the same branch + year + section see all published exams for that class from any faculty member; each faculty member's exams have their own window, duration and violation threshold.
+- Students see published tests for their branch and year, limited to the selected students when an audience is chosen. Each test has its own window, duration and violation threshold.
 
 **Exam lifecycle**
 
@@ -207,7 +212,7 @@ flowchart LR
 ```
 
 - Draft exams are private and editable, including their questions.
-- Publishing makes an exam visible to students in its class/section.
+- Publishing makes an exam visible to its eligible students.
 - Students can start only during the configured exam window.
 - Closing an exam locks and auto-submits every in-progress attempt with reason `exam_closed_by_faculty`.
 - Draft exams can be deleted; live and closed exams cannot.
@@ -242,7 +247,7 @@ Results and comments become visible to all students of that exam at once. Releas
 
 ### 🟨 Student workspace
 
-- View only non-draft, published exams for the student's own **branch + year + section** — including exams created by any faculty member who teaches that class.
+- View only published exams for your own **branch + year** (and, for selected-student tests, only if you are selected).
 - Exam status is shown as **Open now**, **Not yet open** or **Closed**.
 - One attempt is allowed per exam.
 - Reloading or reopening the page resumes the same in-progress attempt with saved answers (including captured diagram photos) and the original deadline.
@@ -276,6 +281,7 @@ flowchart TD
 - Paste attempts are logged as violations. On mobile keyboards (which do not always fire a `paste` event) paste/drop/yank insertions are cancelled and logged at the `beforeinput` level, and keyboard-suggestion / autocorrect replacements (`insertReplacementText`) are silently ignored — the answer field only accepts typed characters. The textareas also disable autocomplete, autocorrect, autocapitalize and spellcheck.
 - **Diagram photo capture:** for any question flagged “Diagram photo required”, the student taps **Capture diagram**, which opens the device camera live in the browser (`getUserMedia`, rear camera preferred). They align their hand-drawn diagram and capture a photo; the image is downscaled to at most 1280 px as JPEG, previewed, and attached to that question's answer with **Use photo** (with Retake / Remove). Attached photos are stored in `submission_answers.diagram_image` alongside typed text. Camera access requires HTTPS (or localhost); if the camera is unavailable or blocked, a clear error explains what to allow.
 - Tab switches and loss of window focus are logged with timestamps.
+- **Camera use is not a violation:** while the camera or its permission prompt is in use, tab-switch, focus-loss and fullscreen violations are not recorded, for at most 90 seconds. Afterwards fullscreen is restored, or a **Return to exam** button is shown. Each camera session is logged with time, duration, outcome and question, and faculty can see it while grading.
 - Reloading or closing the page does not count as a violation; the attempt resumes.
 - Reaching the violation threshold immediately auto-submits the attempt.
 - Auto-submit also occurs when the personal timer expires or the exam window closes, whichever comes first.
@@ -295,7 +301,7 @@ While a student is signed in, ExamX polls `GET /api/student/notifications` every
 - Native browser notifications are also used when the student grants permission.
 - Each alert is delivered once per student, per exam and per alert type.
 - Notification records are persisted in `student_notifications`.
-- Students from other sections do not receive the alert.
+- Students who are not eligible for the test do not receive the alert.
 - A student who has already submitted receives neither alert.
 - Polling stops on logout, session expiry or when a non-student route renders.
 
@@ -479,8 +485,8 @@ When `DATABASE_URL` is not configured, local data is stored in `data/pgdata`. De
 | `npm run admin:reset [-- --username admin1]` | Rotates the password of an administrator (default `admin`) and signs that administrator's sessions out. |
 | `npm run seed:demo` | Seeds one sample college (admin1, two faculty, shared class CSE · 2nd Year · A, two students, live exam with diagram Q1 and model answer) — idempotent; upgrades legacy demo rows. |
 | `npm run db:import` | Imports an older ExamX 1.0 SQLite database into PostgreSQL. |
-| `npm test` | Runs the API/integration test suite (50 tests). |
-| `npm run test:e2e` | Runs the Playwright + Microsoft Edge browser walkthrough (43 steps). |
+| `npm test` | Runs the API/integration test suite (27 tests). |
+| `npm run test:e2e` | Runs the Playwright + Microsoft Edge browser walkthrough (45 steps). |
 
 The E2E test uses the project Playwright development dependency and launches installed Microsoft Edge using `channel: 'msedge'`.
 
@@ -568,6 +574,7 @@ All IDs use `SERIAL`. Datetimes are stored as ISO-8601 UTC strings. Email unique
 | `exam_questions` | Question text, order, maximum marks, `requires_diagram` flag and optional `model_answer` (faculty-only). |
 | `exam_submissions` | One attempt per student/exam, deadline, status, submission details and violation count. |
 | `submission_answers` | Student answer text, captured `diagram_image` (data URL) + timestamp, awarded marks, faculty comments and update time. |
+| Camera sessions | Time, duration, outcome and question for each camera use, shown to faculty separately from violations. |
 | `violation_log` | Timestamped `tab_switch`, `window_blur`, `paste_attempt` and `fullscreen_exit` records. |
 | `student_notifications` | Exam-started and ending-soon alerts, unique per student/exam/type. |
 | `sessions` | Hashed session token, user type, user ID, creation and expiry timestamps. |
@@ -638,8 +645,8 @@ ExamX/
 │       └── assistant.js         # Assistant API + faculty grading assistant flow
 │
 ├── tests/
-│   ├── api.test.js              # 50 API/integration tests
-│   ├── browser.e2e.mjs          # 43-step browser walkthrough
+│   ├── api.test.js              # API/integration tests
+│   ├── browser.e2e.mjs          # 45-step browser walkthrough
 │   └── screenshots/             # Generated E2E screenshots
 │
 ├── data/                        # Local database (git-ignored)
@@ -676,9 +683,9 @@ The repository includes `api/index.js`, `vercel.json` and `.vercelignore`.
    | `EXAMX_COOKIE_SECURE` | `1` |
 
 6. Deploy the project.
-7. Open `https://<project>.vercel.app/admin/login`.
-8. Sign in as `admin` and set the administrator password during the first sign-in.
-9. Create faculty accounts.
+7. Open `https://<project>.vercel.app/admin/login` **immediately** and set the bootstrap `admin` password. Until you do, anyone who opens the link can claim that account.
+8. Register your college administrator at `/admin/register`.
+9. Sign in and create faculty accounts.
 
 **CLI deployment**
 
@@ -811,10 +818,10 @@ Open ports **80 and 443** in the firewall. Keep the application port `3000` boun
 | Sessions | Random 256-bit tokens; only SHA-256 token hashes are stored in PostgreSQL. |
 | Cookies | `HttpOnly`, `SameSite=Lax`, 24-hour expiry and optional `Secure`. |
 | Role access | Server-side `requireRole('admin' | 'faculty' | 'student')`. |
-| Faculty ownership | Faculty routes verify ownership of the exam being accessed; a student can be managed by any faculty member who teaches that student's branch + year + section (shared roster). |
+| Faculty ownership | Faculty routes verify ownership of the exam being accessed; a student can be managed by any faculty member in the same college and branch. |
 | College & branch separation | Admin routes and faculty/student access are scoped to the signed-in administrator's college workspace and branch. A repeated roll number in another college cannot authenticate the wrong student. |
-| Student passwords | Set by faculty who teach the student's class (8–128 chars, salted scrypt hash, never returned); changing one revokes the student's sessions. |
-| Shared roster integrity | Roll numbers are unique per branch + year + section (`409 ROLL_TAKEN`); students are never duplicated per faculty member. |
+| Student passwords | Set by faculty of the student's branch or by the admin (8–128 chars, salted scrypt hash, never returned); changing one revokes the student's sessions. A common password set during bulk upload is shared by those students until reset. |
+| Shared roster integrity | Roll numbers are checked within the college workspace; students are never duplicated per faculty member. |
 | Model answers | Stored on `exam_questions.model_answer`; `examQuestions()` for student sessions never selects it — only owning-faculty endpoints return it. |
 | Diagram photos | Validated as JPEG/PNG/WebP data URLs (max 4,000,000 chars), accepted only for questions flagged `requires_diagram` during an in-progress attempt, and locked on submit. |
 | Grading assistant | Faculty-only: structured grading calls from students return `403`; another faculty member's exam returns `404`; released exams return `409 RESULTS_RELEASED`; marks are written only by an explicit `apply` action.
@@ -864,8 +871,8 @@ The browser displays the countdown, but the server decides whether an attempt is
 | Result release | Requires closed exam, at least one submission, no in-progress attempt and all answers marked. |
 | After release | Grading is locked and release cannot be undone. |
 | No attempt | A student who never attempted an exam sees no result and does not block release. |
-| Exam visibility | Only non-draft exams matching the student's branch + year + section are visible — from any faculty member teaching that class. |
-| Faculty scope | A faculty member creates exams only for a subject they teach to that year/section, and adds students only to a year/section they teach. |
+| Exam visibility | Only non-draft exams for the student's branch and year, restricted to the selected students when an audience is set. |
+| Faculty scope | A faculty member creates exams and adds students only for their own branch, in any year. |
 | Grading assistant | Proposals never write marks; only the explicit `apply` action (after faculty review) saves marks, and only on the faculty member's own unreleased exam. |
 
 ### Validation limits
@@ -933,7 +940,7 @@ Additional development checks documented for the project include:
 | Browser E2E | `tests/browser.e2e.mjs` |
 | Database data | `data/` (local only; git-ignored) |
 
-There are no multipart file uploads or external services in the application: diagram photos are captured in-browser from the device camera and stored as data URLs in PostgreSQL. The `data/` directory and `.env`-style runtime state are excluded from Git.
+Student and question files (Excel, CSV, PDF, Word) can be uploaded for import. Diagram photos are captured in the browser from the device camera and stored as data URLs in PostgreSQL. The `data/` directory and `.env`-style runtime state are excluded from Git.
 
 ---
 
