@@ -1776,6 +1776,17 @@ describe('student attempts, timers, violations and notifications', () => {
     const wrongDiagram = await stu.client.put(`/api/student/submissions/${sess.submission.id}/questions/${sess.questions[1].id}/diagram`, { image: dataUrl });
     assert.equal(wrongDiagram.status, 400);
 
+    const cameraUse = await stu.client.post(`/api/student/submissions/${sess.submission.id}/camera-uses`, {
+      question_id: diagramQ.id, duration_ms: 2300, outcome: 'cancelled',
+    });
+    assert.equal(cameraUse.status, 201, JSON.stringify(cameraUse.data));
+    assert.equal(cameraUse.data.camera_use.duration_ms, 2300);
+    assert.equal(cameraUse.data.camera_use.outcome, 'cancelled');
+    const invalidCameraUse = await stu.client.post(`/api/student/submissions/${sess.submission.id}/camera-uses`, {
+      question_id: diagramQ.id, duration_ms: 90001, outcome: 'used',
+    });
+    assert.equal(invalidCameraUse.status, 400);
+
     const v1 = await stu.client.post(`/api/student/submissions/${sess.submission.id}/violations`, { type: 'tab_switch' });
     assert.equal(v1.status, 200);
     assert.equal(v1.data.locked, false);
@@ -1791,6 +1802,10 @@ describe('student attempts, timers, violations and notifications', () => {
     assert.equal(detail.status, 200, JSON.stringify(detail.data));
     assert.equal(detail.data.answers[0].diagram_image, dataUrl);
     assert.deepEqual(detail.data.violations.map((v) => v.type).sort(), ['fullscreen_exit', 'tab_switch']);
+    assert.equal(detail.data.camera_uses.length, 1);
+    assert.equal(detail.data.camera_uses[0].question_position, 1);
+    assert.equal(detail.data.camera_uses[0].outcome, 'cancelled');
+    assert.equal(detail.data.camera_uses[0].duration_ms, 2300);
     assert.ok(!('correct_answer' in detail.data.answers[1]) || true);
 
     // Student never sees the model answer or correct answer in the session.
@@ -2169,7 +2184,7 @@ describe('static app, Vercel entry and database', () => {
     const tables = app.db.prepare(`
       SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name
     `).all().map((r) => r.table_name);
-    for (const t of ['admins', 'faculty', 'students', 'exams', 'exam_questions', 'exam_submissions', 'submission_answers', 'violation_log', 'student_notifications', 'sessions']) {
+    for (const t of ['admins', 'faculty', 'students', 'exams', 'exam_questions', 'exam_submissions', 'submission_answers', 'violation_log', 'camera_use_log', 'student_notifications', 'sessions']) {
       assert.ok(tables.includes(t), `expected table ${t}`);
     }
     assert.ok(!tables.some((t) => /sqlite/i.test(t)));

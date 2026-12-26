@@ -448,11 +448,50 @@ async function main() {
     await page.click('.modal-actions [data-x="capture"]');
     await page.waitForSelector('#cam-shot:not([hidden])');
     await shot('16b-diagram-camera');
+
+    step('Camera focus and visibility events are suppressed; retake and cancel do not violate');
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false });
+      window.dispatchEvent(new Event('blur'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    await sleep(400);
+    assert.equal(await page.textContent('#viol-count'), '0', 'camera-related focus and visibility changes must not count');
+    await page.evaluate(() => {
+      delete document.hidden;
+      delete document.hasFocus;
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await page.click('.modal-actions [data-x="retake"]');
+    await page.waitForSelector('.modal-actions [data-x="capture"]:not([disabled])');
+    await page.click('.modal-actions [data-x="capture"]');
+    await page.waitForSelector('#cam-shot:not([hidden])');
+    await page.click('.modal-actions [data-x="cancel"]');
+    await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    await sleep(1700);
+    if (await page.locator('#fs-gate-btn').count()) await page.click('#fs-gate-btn');
+    await sleep(400);
+    assert.equal(await page.textContent('#viol-count'), '0', 'capture, retake and cancel must not count as violations');
+
+    await page.click('[data-diagram-capture]');
+    await page.waitForSelector('.modal-actions [data-x="capture"]:not([disabled])');
+    await page.waitForFunction(() => {
+      const v = document.querySelector('#cam-video');
+      return v && v.readyState >= 2 && v.videoWidth > 0;
+    }, null, { timeout: 10000 });
+    await page.click('.modal-actions [data-x="capture"]');
+    await page.waitForSelector('#cam-shot:not([hidden])');
     await page.click('.modal-actions [data-x="use"]');
     await page.waitForSelector('.q-diagram-img');
     await page.waitForFunction(() => /Diagram photo attached/.test(document.querySelector('.toast-stack')?.textContent || ''));
     assert.equal(await page.locator('.q-diagram-img').count(), 1, 'the captured diagram is attached to Q1');
     assert.match(await page.textContent('.q-diagram-status'), /Diagram photo saved/);
+    await sleep(1700);
+    if (await page.locator('#fs-gate-btn').count()) await page.click('#fs-gate-btn');
+    assert.equal(await page.textContent('#viol-count'), '0', 'using the camera must not count as a violation');
     await shot('16c-diagram-attached');
 
     step('Paste is blocked and logged as violation 1/3');
@@ -618,7 +657,10 @@ async function main() {
     await page.click('.table-wrap tbody tr a.btn');
     await page.waitForSelector('.answer-card');
     assert.match(await page.textContent('.main'), /Auto-submitted — Violation threshold reached/);
-    assert.equal(await page.locator('.violation-list li').count(), 3);
+    assert.equal(await page.locator('.grading-side .card:has-text("Violation log") .violation-list li').count(), 3);
+    assert.equal(await page.locator('.grading-side .card:has-text("Camera use") .violation-list li').count(), 2);
+    assert.match(await page.locator('.grading-side .card:has-text("Camera use")').textContent(), /Photo cancelled/);
+    assert.match(await page.locator('.grading-side .card:has-text("Camera use")').textContent(), /Photo used/);
     const answerText = await page.textContent('.answer-card >> nth=0 >> .answer-text');
     assert.match(answerText, /CAP theorem states/);
     assert.equal(await page.locator('.answer-card >> nth=0 >> .answer-diagram').count(), 1, 'the diagram photo captured for Q1 is shown beside the answer');

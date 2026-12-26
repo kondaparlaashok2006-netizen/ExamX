@@ -329,6 +329,32 @@ export function registerStudentRoutes(router, { db, now }) {
     return json(ctx.res, 200, { ok: true, question_id: q.id, diagram_image: null, server_now: now() });
   });
 
+  router.post('/api/student/submissions/:id/camera-uses', student, (ctx) => {
+    const sub = ownSubmission(db, ctx.user, toId(ctx.params.id));
+    const body = bodyOf(ctx);
+    const durationMs = body.duration_ms;
+    const outcome = typeof body.outcome === 'string' ? body.outcome : '';
+    if (!Number.isInteger(durationMs) || durationMs < 0 || durationMs > 90000) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'Camera duration must be between 0 and 90000 milliseconds.', { field: 'duration_ms' });
+    }
+    if (!['used', 'cancelled', 'timed_out', 'failed'].includes(outcome)) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'Unknown camera-use outcome.', { field: 'outcome' });
+    }
+    const questionId = body.question_id === undefined || body.question_id === null
+      ? null
+      : diagramQuestion(db, sub, body.question_id).id;
+    const startedAt = iso(now() - durationMs);
+    db.prepare(`
+      INSERT INTO camera_use_log (submission_id, exam_id, student_id, question_id, started_at, duration_ms, outcome)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(sub.id, sub.exam_id, sub.student_id, questionId, startedAt, durationMs, outcome);
+    return json(ctx.res, 201, {
+      ok: true,
+      camera_use: { question_id: questionId, started_at: startedAt, duration_ms: durationMs, outcome },
+      server_now: now(),
+    });
+  });
+
   router.post('/api/student/submissions/:id/violations', student, (ctx) => {
     const sub = ownSubmission(db, ctx.user, toId(ctx.params.id));
     const body = bodyOf(ctx);

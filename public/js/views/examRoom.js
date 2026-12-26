@@ -10,6 +10,8 @@ const VIOLATION_LABEL = {
 };
 const AUTOSAVE_MS = 20000;
 const MAX_DIAGRAM_DIM = 1280;
+const CAMERA_USE_MAX_MS = 90000;
+const CAMERA_CLOSE_EVENT_GRACE_MS = 1500;
 
 function wordCount(text) {
   const t = String(text || '').trim();
@@ -70,6 +72,23 @@ function cameraErrorMessage(err) {
     return 'Camera access needs a secure (HTTPS) connection. Open ExamX over HTTPS and try again.';
   }
   return 'Could not start the camera. Check that this device has a camera and that camera access is allowed.';
+}
+
+async function requestCameraPermissionBeforeExam() {
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+    toast('This browser can’t open the camera here. Use a browser with camera support over HTTPS (Chrome, Edge, Safari or Firefox).', 'error');
+    return false;
+  }
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    return true;
+  } catch (err) {
+    toast(cameraErrorMessage(err), 'error');
+    return false;
+  } finally {
+    if (stream) stream.getTracks().forEach((track) => { try { track.stop(); } catch { /* ignore */ } });
+  }
 }
 
 function messagePage(root, { iconName = 'info', title, text = '', extra = '' }) {
@@ -143,11 +162,11 @@ function renderBriefing(root, ctx, data) {
           <h3>Before you begin</h3>
           <ul>
             <li>${icon('lock', 17)}<span><b>One attempt only.</b> You can’t restart. If you reload or lose your connection, you’ll resume exactly where you left off.</span></li>
-            <li>${icon('clock', 17)}<span><b>The timer is synced to the server</b>, not your device. It starts the moment you click Start. When it reaches zero — or when the exam window closes, whichever comes first — your exam is submitted automatically.</span></li>
+            <li>${icon('clock', 17)}<span><b>The timer is synced to the server</b>, not your device. ${hasDiagram ? 'It starts when you begin the exam after camera permission is checked.' : 'It starts the moment you click Start.'} When it reaches zero — or when the exam window closes, whichever comes first — your exam is submitted automatically.</span></li>
             <li>${icon('shield', 17)}<span><b>Stay in this tab.</b> Tab switches, switching to another app and paste attempts are each recorded as a violation. Reaching <b>${e.violation_threshold}</b> auto-submits your exam.</span></li>
             ${hasFullscreen ? `<li>${icon('maximize', 17)}<span><b>Fullscreen is enforced.</b> The exam runs in fullscreen — leaving fullscreen is recorded as a violation (just like switching tabs) and you’ll be asked to re-enter fullscreen straight away.</span></li>` : ''}
             ${mcqCount ? `<li>${icon('check-circle', 17)}<span><b>Multiple-choice questions are auto-scored</b> against the correct option. Wrong and unanswered questions score 0 — there is no negative marking.</span></li>` : ''}
-            ${hasDiagram ? `<li>${icon('camera', 17)}<span><b>Some questions need a diagram photo.</b> When a question says “Diagram photo required”, draw your diagram on paper and capture it with your device camera — it is attached to that question’s answer.</span></li>` : ''}
+            ${hasDiagram ? `<li>${icon('camera', 17)}<span><b>Some questions need a diagram photo.</b> Allow camera access before the exam starts. When a question says “Diagram photo required”, draw your diagram on paper and capture it with your device camera — it is attached to that question’s answer.</span></li>` : ''}
             <li>${icon('clipboard', 17)}<span><b>Copy, cut, paste and right-click are disabled</b> while you answer — including paste and keyboard-suggestion insertions on mobile keyboards. Answers can only be typed.</span></li>
             <li>${icon('check-circle', 17)}<span><b>Answers autosave every 20 seconds</b>, so nothing is lost on a crash or accidental close.</span></li>
           </ul>
@@ -165,8 +184,15 @@ function renderBriefing(root, ctx, data) {
   btn.addEventListener('click', async () => {
     if (btn.disabled) return;
     btn.disabled = true;
-    btn.innerHTML = 'Starting…';
+    btn.innerHTML = hasDiagram ? 'Checking camera…' : 'Starting…';
     try {
+      if (hasDiagram && !await requestCameraPermissionBeforeExam()) {
+        btn.disabled = false;
+        btn.innerHTML = `${icon('play', 18)} Start exam`;
+        return;
+      }
+      if (ctx.isStale()) return;
+      btn.innerHTML = 'Starting…';
       const session = await api('POST', `/api/student/exams/${Number(ctx.params.id)}/start`, {});
       if (ctx.isStale()) return;
       mountRoom(root, ctx, session);
@@ -276,8 +302,12 @@ function mountRoom(root, ctx, session) {
     fsSupported: fsSupported(),
     fsEver: !!fsElement(),
     lastPasteViolationAt: 0,
+    cameraUse: null,
+    cameraIgnoreUntil: 0,
+    cameraReturnPending: false,
   };
   const active = () => !st.submitted && st.status === 'in_progress' && !st.finalized;
+  let activeCameraModal = null;
   const $ = (sel) => root.querySelector(sel);
   const activeSave = { p: null };
   let tornDown = false;
@@ -625,8 +655,12 @@ function mountRoom(root, ctx, session) {
   let awayClearTimer = null;
   let pendingHiddenTimer = null;
 
+  function cameraEventsSuppressed() {
+    return !!st.cameraUse || Date.now() < st.cameraIgnoreUntil;
+  }
+
   function onVisibility() {
-    if (!active()) return;
+    if (!active() || cameraEventsSuppressed()) return;
     if (document.hidden) {
       if (st.leaving) return;
       // Wait a beat before reporting: a reload or page close also flips visibility
@@ -634,7 +668,7 @@ function mountRoom(root, ctx, session) {
       // reloads are explicitly allowed to resume without penalty.
       clearTimeout(pendingHiddenTimer);
       pendingHiddenTimer = setTimeout(() => {
-        if (active() && document.hidden && !st.leaving) markAway('tab_switch');
+        if (active() && !cameraEventsSuppressed() && document.hidden && !st.leaving) markAway('tab_switch');
       }, 300);
     } else {
       clearTimeout(pendingHiddenTimer);
@@ -645,9 +679,9 @@ function mountRoom(root, ctx, session) {
   }
 
   function onWindowBlur() {
-    if (!active()) return;
+    if (!active() || cameraEventsSuppressed()) return;
     setTimeout(() => {
-      if (!active() || st.leaving) return;
+      if (!active() || cameraEventsSuppressed() || st.leaving) return;
       if (document.hidden) return; // tab switch — handled by visibilitychange
       if (document.hasFocus()) return;
       markAway('window_blur');
@@ -655,14 +689,14 @@ function mountRoom(root, ctx, session) {
   }
 
   function onWindowFocus() {
-    if (!active()) return;
+    if (!active() || cameraEventsSuppressed()) return;
     st.leaving = false;
     clearTimeout(awayClearTimer);
     awayClearTimer = setTimeout(() => { if (document.hasFocus() && !document.hidden) st.away = false; }, 350);
   }
 
   function markAway(type) {
-    if (!active() || st.away) return;
+    if (!active() || cameraEventsSuppressed() || st.away) return;
     st.away = true;
     reportViolation(type);
   }
@@ -712,8 +746,14 @@ function mountRoom(root, ctx, session) {
 
   /* ------------------------------------------------------------ fullscreen */
 
-  function showFsGate() {
-    if (!st.fsSupported || $('#fs-gate')) return;
+  function showFsGate(buttonLabel = 'Enter fullscreen to continue') {
+    if (!st.fsSupported) return;
+    const existing = $('#fs-gate');
+    if (existing) {
+      const button = existing.querySelector('#fs-gate-btn');
+      if (button) button.innerHTML = `${icon('maximize', 18)} ${buttonLabel}`;
+      return;
+    }
     const gate = document.createElement('div');
     gate.id = 'fs-gate';
     gate.className = 'fs-gate';
@@ -724,8 +764,8 @@ function mountRoom(root, ctx, session) {
       <div class="fs-gate-card">
         <div class="fs-gate-ic">${icon('maximize', 30)}</div>
         <h2 class="fs-gate-title">Fullscreen is required</h2>
-        <p class="fs-gate-text">This exam runs in fullscreen. Leaving fullscreen is recorded as a violation, just like switching tabs or apps.</p>
-        <button type="button" class="btn btn-primary btn-lg" id="fs-gate-btn">${icon('maximize', 18)} Enter fullscreen to continue</button>
+        <p class="fs-gate-text">${buttonLabel === 'Return to exam' ? 'Return to fullscreen to continue your exam.' : 'This exam runs in fullscreen. Leaving fullscreen is recorded as a violation, just like switching tabs or apps.'}</p>
+        <button type="button" class="btn btn-primary btn-lg" id="fs-gate-btn">${icon('maximize', 18)} ${buttonLabel}</button>
         <p class="fs-gate-sub">Your timer keeps running. Return to fullscreen to keep answering.</p>
       </div>`;
     examRoot.appendChild(gate);
@@ -752,8 +792,25 @@ function mountRoom(root, ctx, session) {
 
   function onFullscreenChange() {
     if (!st.fsSupported || tornDown) return;
+    if (st.cameraUse) {
+      st.fsEver = !!fsElement();
+      return;
+    }
+    if (Date.now() < st.cameraIgnoreUntil) {
+      if (fsElement()) {
+        st.fsEver = true;
+        st.cameraReturnPending = false;
+        hideFsGate();
+      } else {
+        st.fsEver = false;
+        st.cameraReturnPending = true;
+        showFsGate('Return to exam');
+      }
+      return;
+    }
     if (fsElement()) {
       st.fsEver = true;
+      st.cameraReturnPending = false;
       hideFsGate();
       return;
     }
@@ -768,6 +825,28 @@ function mountRoom(root, ctx, session) {
     // gate button is the one-tap way back in.
     requestFullscreenNow().then((ok) => {
       if (ok) setTimeout(() => { if (fsElement()) { hideFsGate(); st.fsEver = true; } }, 250);
+    });
+  }
+
+  function restoreFullscreenAfterCamera() {
+    if (!st.fsSupported || tornDown || !active()) return;
+    if (fsElement()) {
+      st.fsEver = true;
+      st.cameraReturnPending = false;
+      hideFsGate();
+      return;
+    }
+    st.fsEver = false;
+    st.cameraReturnPending = true;
+    showFsGate('Return to exam');
+    requestFullscreenNow().then((ok) => {
+      if (fsElement()) {
+        st.fsEver = true;
+        st.cameraReturnPending = false;
+        hideFsGate();
+      } else if (!ok) {
+        showFsGate('Return to exam');
+      }
     });
   }
 
@@ -812,11 +891,42 @@ function mountRoom(root, ctx, session) {
   }
 
   function openCameraModal(q) {
-    if (!active()) return;
+    if (!active() || st.cameraUse) return;
+    clearTimeout(pendingHiddenTimer);
+    clearTimeout(awayClearTimer);
+    const cameraUse = { startedAt: Date.now(), timer: null, finished: false };
+    st.cameraUse = cameraUse;
     const holder = { stream: null, captured: null };
     let closed = false;
     let modalEl = null;
     let modalActions = null;
+    let modal = null;
+    let cameraOutcome = 'cancelled';
+
+    function finishCameraUse(outcome) {
+      if (cameraUse.finished) return;
+      cameraUse.finished = true;
+      clearTimeout(cameraUse.timer);
+      if (st.cameraUse === cameraUse) st.cameraUse = null;
+      st.cameraIgnoreUntil = Date.now() + CAMERA_CLOSE_EVENT_GRACE_MS;
+      const durationMs = Math.min(CAMERA_USE_MAX_MS, Math.max(0, Date.now() - cameraUse.startedAt));
+      api('POST', `/api/student/submissions/${submissionId}/camera-uses`, {
+        question_id: q.id,
+        duration_ms: durationMs,
+        outcome,
+      }).catch((err) => {
+        console.error('Could not record camera use:', err);
+        if (active()) toast(err.message || 'Could not record camera use.', 'error');
+      });
+      restoreFullscreenAfterCamera();
+    }
+
+    cameraUse.timer = setTimeout(() => {
+      if (closed) return;
+      cameraOutcome = 'timed_out';
+      if (modal) modal.close();
+      toast('Camera use ended after 90 seconds. Return to the exam to continue.', 'warning');
+    }, CAMERA_USE_MAX_MS);
 
     function showError(msg) {
       const box = modalEl.querySelector('#cam-error');
@@ -834,6 +944,7 @@ function mountRoom(root, ctx, session) {
       const video = modalEl.querySelector('#cam-video');
       const captureBtn = modalActions.querySelector('[data-x="capture"]');
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        cameraOutcome = 'failed';
         setLoading('');
         showError('This browser can’t open the camera here. Use a browser with camera support over HTTPS (Chrome, Edge, Safari or Firefox).');
         return;
@@ -849,6 +960,7 @@ function mountRoom(root, ctx, session) {
           stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         } catch (err2) {
           if (closed) return;
+          cameraOutcome = 'failed';
           setLoading('');
           showError(cameraErrorMessage(err2));
           return;
@@ -888,7 +1000,10 @@ function mountRoom(root, ctx, session) {
         setLiveActions();
         const video = modalEl.querySelector('#cam-video');
         if (video && holder.stream) {
-          video.play().catch(() => {});
+          video.play().then(() => {
+            const captureBtn = modalActions.querySelector('[data-x="capture"]');
+            if (captureBtn) captureBtn.disabled = false;
+          }).catch(() => startCamera());
         } else {
           startCamera();
         }
@@ -943,6 +1058,7 @@ function mountRoom(root, ctx, session) {
         st.diagrams.set(q.id, { image: res.diagram_image, savedAt: res.diagram_saved_at });
         renderDiagram(q.id);
         updateRailFor(q.id);
+        cameraOutcome = 'used';
         modal.close();
         toast(`Diagram photo attached to question ${q.position}.`, 'success');
       } catch (err) {
@@ -952,7 +1068,7 @@ function mountRoom(root, ctx, session) {
       }
     }
 
-    const modal = openModal({
+    modal = openModal({
       title: `Capture diagram — Question ${q.position}`,
       size: 'modal-md camera-modal',
       body: `
@@ -974,8 +1090,11 @@ function mountRoom(root, ctx, session) {
       onClose() {
         closed = true;
         stopStream(holder);
+        finishCameraUse(cameraOutcome);
+        if (activeCameraModal === modal) activeCameraModal = null;
       },
     });
+    activeCameraModal = modal;
     return modal;
   }
 
@@ -1170,6 +1289,7 @@ function mountRoom(root, ctx, session) {
   function teardown() {
     if (tornDown) return;
     tornDown = true;
+    if (activeCameraModal) activeCameraModal.close();
     st.timers.forEach((t) => clearInterval(t));
     clearTimeout(awayClearTimer);
     clearTimeout(pendingHiddenTimer);

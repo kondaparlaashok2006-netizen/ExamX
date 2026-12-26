@@ -184,6 +184,17 @@ CREATE TABLE IF NOT EXISTS violation_log (
   occurred_at   TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS camera_use_log (
+  id            SERIAL PRIMARY KEY,
+  submission_id INTEGER NOT NULL REFERENCES exam_submissions(id) ON DELETE CASCADE,
+  exam_id       INTEGER NOT NULL,
+  student_id    INTEGER NOT NULL,
+  question_id   INTEGER REFERENCES exam_questions(id) ON DELETE SET NULL,
+  started_at    TEXT NOT NULL,
+  duration_ms   INTEGER NOT NULL CHECK (duration_ms BETWEEN 0 AND 90000),
+  outcome       TEXT NOT NULL CHECK (outcome IN ('used', 'cancelled', 'timed_out', 'failed'))
+);
+
 CREATE TABLE IF NOT EXISTS student_notifications (
   id         SERIAL PRIMARY KEY,
   student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
@@ -209,6 +220,7 @@ CREATE INDEX IF NOT EXISTS idx_submissions_exam ON exam_submissions(exam_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_student ON exam_submissions(student_id);
 CREATE INDEX IF NOT EXISTS idx_answers_submission ON submission_answers(submission_id);
 CREATE INDEX IF NOT EXISTS idx_violations_submission ON violation_log(submission_id);
+CREATE INDEX IF NOT EXISTS idx_camera_uses_submission ON camera_use_log(submission_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_student ON student_notifications(student_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_type, user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);

@@ -125,6 +125,21 @@ export async function gradingView(root, ctx) {
     </ol>`;
   }
 
+  function cameraUseList(cameraUses) {
+    if (!cameraUses.length) return '<p class="hint">No camera use was recorded during this attempt.</p>';
+    const outcomeLabel = { used: 'used', cancelled: 'cancelled', timed_out: 'timed out', failed: 'failed' };
+    return `<ol class="violation-list">
+      ${cameraUses.map((use) => `
+        <li>
+          <span class="v-ic">${icon('camera', 15)}</span>
+          <div class="v-body">
+            <div class="v-type">Photo ${esc(outcomeLabel[use.outcome] || use.outcome)}${use.question_position ? ` · Question ${use.question_position}` : ''}</div>
+            <div class="v-time">${esc(fmtDate(use.started_at))} · ${esc(fmtClock(use.started_at))} · ${Math.ceil(use.duration_ms / 1000)} sec</div>
+          </div>
+        </li>`).join('')}
+    </ol>`;
+  }
+
   function paint() {
     const sub = detail.submission;
     const exam = sub.exam;
@@ -132,6 +147,7 @@ export async function gradingView(root, ctx) {
     const released = !!exam.results_released_at;
     const auto = sub.auto_submitted;
     const violations = detail.violations;
+    const cameraUses = detail.camera_uses || [];
     const totalMax = detail.questions.reduce((n, q) => n + q.max_marks, 0);
     const timeTaken = sub.submitted_at ? fmtDuration(Math.max(1, Math.round((Date.parse(sub.submitted_at) - Date.parse(sub.started_at)) / 60000))) : '—';
 
@@ -190,6 +206,14 @@ export async function gradingView(root, ctx) {
               </div>
               ${violationList(violations)}
               <p class="hint mt-12">Tab/app switches, fullscreen exits and paste attempts are logged in exam order. Reaching ${exam.violation_threshold} auto-submits the attempt.</p>
+            </section>
+
+            <section class="card card-pad">
+              <div class="side-head">
+                <h3 class="side-title">Camera use</h3>
+                <span class="chip ${cameraUses.length ? 'chip-info' : 'chip-muted'}">${cameraUses.length}</span>
+              </div>
+              ${cameraUseList(cameraUses)}
             </section>
 
             <section class="card card-pad">

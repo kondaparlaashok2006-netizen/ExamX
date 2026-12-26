@@ -503,6 +503,13 @@ function submissionDetail(db, sub) {
     questions,
     answers,
     violations: submissionViolations(db, sub.id),
+    camera_uses: db.prepare(`
+      SELECT c.id, c.question_id, q.position AS question_position, c.started_at, c.duration_ms, c.outcome
+      FROM camera_use_log c
+      LEFT JOIN exam_questions q ON q.id = c.question_id
+      WHERE c.submission_id = ?
+      ORDER BY c.id
+    `).all(sub.id),
     editable: !exam.results_released_at && sub.status !== 'in_progress',
   };
 }
