@@ -51,6 +51,7 @@ const ICONS = {
   camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
   maximize: '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
   layers: '<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
 };
 
 export function icon(name, size = 18) {
@@ -75,6 +76,22 @@ const pad2 = (n) => String(n).padStart(2, '0');
 export function fmtDate(iso) {
   if (!iso) return '—';
   return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+export function yearLabel(year) {
+  return { 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' }[Number(year)] || '—';
+}
+
+export function yearOptionsHtml(selected = 0) {
+  const opts = ['<option value="">Select year…</option>'];
+  for (const y of [1, 2, 3, 4]) {
+    opts.push(`<option value="${y}" ${Number(selected) === y ? 'selected' : ''}>${yearLabel(y)}</option>`);
+  }
+  return opts.join('');
+}
+
+export function classLabelText(branch, year) {
+  return [branch || '—', yearLabel(year)].join(' · ');
 }
 
 export function fmtDateTime(iso) {
@@ -295,16 +312,18 @@ export function confirmDialog({ title, message, confirmLabel = 'Confirm', cancel
   });
 }
 
-/** Confirmation shown after an account is created: the sign-in ID and how the password gets set. */
-export function accountCreatedModal({ title = 'Account created', intro = '', email, note = 'No password was set. On their first sign-in, the password they enter becomes their permanent password.' }) {
+/** Confirmation shown after an account is created, including credentials set by an administrator. */
+export function accountCreatedModal({ title = 'Account created', intro = '', email, username, password, note = '' }) {
   openModal({
     title,
     body: `
       ${intro ? `<p class="modal-text">${intro}</p>` : ''}
       <div class="cred-box">
         <div class="cred-row">
-          <div><div class="cred-label">Sign-in ID</div><div class="cred-value">${esc(email)}</div></div>
+          <div><div class="cred-label">Username</div><div class="cred-value">${esc(username || email)}</div></div>
         </div>
+        ${email ? `<div class="cred-row"><div><div class="cred-label">Email sign-in</div><div class="cred-value">${esc(email)}</div></div></div>` : ''}
+        ${password ? `<div class="cred-row"><div><div class="cred-label">Password</div><div class="cred-value">${esc(password)}</div></div></div>` : ''}
       </div>
       <p class="hint">${esc(note)}</p>`,
     onMount(ctl) {
@@ -319,12 +338,14 @@ export function accountCreatedModal({ title = 'Account created', intro = '', ema
 const NAV = {
   admin: [
     { key: 'faculty', href: '/admin', label: 'Faculty', icon: 'users' },
+    { key: 'students', href: '/admin/students', label: 'Students', icon: 'user' },
+    { key: 'reports', href: '/admin/reports', label: 'Reports', icon: 'chart' },
     { key: 'oversight', href: '/admin/oversight', label: 'Oversight', icon: 'eye' },
   ],
   faculty: [
-    { key: 'exams', href: '/faculty', label: 'Exams', icon: 'file' },
-    { key: 'classes', href: '/faculty/classes', label: 'Classes', icon: 'layers' },
+    { key: 'exams', href: '/faculty', label: 'Tests', icon: 'file' },
     { key: 'students', href: '/faculty/students', label: 'Students', icon: 'users' },
+    { key: 'reports', href: '/faculty/reports', label: 'Reports', icon: 'chart' },
   ],
   student: [
     { key: 'exams', href: '/student', label: 'My exams', icon: 'book' },
@@ -344,10 +365,10 @@ export function shell({ role, active = '', eyebrow = '', title = '', subtitle = 
   setRole(role);
   const u = state.user || { name: '?', email: '' };
   const userSub = u.role === 'admin'
-    ? [u.username ? `@${u.username}` : '', u.branch ? `${u.branch} branch` : '', u.college || ''].filter(Boolean).join(' · ')
+    ? [u.username ? `@${u.username}` : '', u.college || ''].filter(Boolean).join(' · ')
     : u.role === 'faculty'
       ? [u.email || '', u.branch ? `${u.branch} branch` : ''].filter(Boolean).join(' · ')
-      : [u.email || '', u.class_section || ''].filter(Boolean).join(' · ');
+      : [u.roll_number ? `Roll ${u.roll_number}` : (u.email || ''), u.class_section || ''].filter(Boolean).join(' · ');
   document.title = `${title ? `${title} · ` : ''}ExamX ${ROLE_LABEL[role] || ''}`.trim();
   const nav = (NAV[role] || []).map((item) => `
     <a class="nav-item ${item.key === active ? 'active' : ''}" href="${item.href}" data-link>

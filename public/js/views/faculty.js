@@ -1,11 +1,24 @@
-import { api } from '../api.js';
+import { api, apiDownload } from '../api.js';
 import {
-  accountCreatedModal, confirmDialog, emptyBlock, esc, examStatusChip, fmtDate, fmtDuration, fmtTimeShort,
-  icon, initials, loadingBlock, openModal, progressBar, shell, statCard, toast,
+  confirmDialog, emptyBlock, esc, examStatusChip, fmtDate, fmtDuration, fmtTimeShort, icon, initials,
+  loadingBlock, openModal, progressBar, shell, statCard, toast, yearLabel, yearOptionsHtml,
 } from '../ui.js';
 
-const YEAR_NAMES = { 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' };
-const yearLabel = (y) => YEAR_NAMES[Number(y)] || `Year ${y}`;
+export function wirePasswordToggles(scope) {
+  scope.querySelectorAll('[data-toggle-password]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = scope.querySelector(`#${btn.dataset.togglePassword}`);
+      if (!input) return;
+      const showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      btn.innerHTML = icon(showing ? 'eye' : 'eye-off', 18);
+      btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+      input.focus();
+    });
+  });
+}
+
+/* ------------------------------------------------------------------- exams */
 
 function examRow(e) {
   const subLine = e.submission_count
@@ -18,7 +31,7 @@ function examRow(e) {
     <tr>
       <td>
         <a class="row-title" href="/faculty/exams/${e.id}" data-link>${esc(e.title)}</a>
-        <div class="cell-sub">${esc(e.subject)}</div>
+        <div class="cell-sub">${esc(e.subject)} · ${esc(e.pass_mark)} / ${esc(e.total_marks)} pass marks / total</div>
       </td>
       <td><span class="chip chip-accent">${esc(e.class_section)}</span></td>
       <td>
@@ -41,8 +54,8 @@ function examRow(e) {
 
 export async function facultyExamsView(root, ctx) {
   root.innerHTML = shell({
-    role: 'faculty', active: 'exams', eyebrow: 'Faculty workspace', title: 'Exams',
-    actions: `<a class="btn btn-primary" href="/faculty/exams/new" data-link>${icon('plus', 16)} New exam</a>`,
+    role: 'faculty', active: 'exams', eyebrow: 'Faculty workspace', title: 'Tests',
+    actions: `<a class="btn btn-primary" href="/faculty/exams/new" data-link>${icon('plus', 16)} New test</a>`,
     content: loadingBlock(),
   });
 
@@ -50,7 +63,7 @@ export async function facultyExamsView(root, ctx) {
   try {
     data = await api('GET', '/api/faculty/dashboard');
   } catch (err) {
-    if (!ctx.isStale()) root.innerHTML = shell({ role: 'faculty', active: 'exams', eyebrow: 'Faculty workspace', title: 'Exams', content: `<div class="card empty-state"><div class="empty-ic">${icon('alert-circle', 26)}</div><h3 class="empty-title">Could not load your exams</h3><p class="empty-text">${esc(err.message)}</p></div>` });
+    if (!ctx.isStale()) root.innerHTML = shell({ role: 'faculty', active: 'exams', eyebrow: 'Faculty workspace', title: 'Tests', content: `<div class="card empty-state"><div class="empty-ic">${icon('alert-circle', 26)}</div><h3 class="empty-title">Could not load your tests</h3><p class="empty-text">${esc(err.message)}</p></div>` });
     return;
   }
   if (ctx.isStale()) return;
@@ -61,37 +74,37 @@ export async function facultyExamsView(root, ctx) {
       <div class="table-wrap">
         <table class="table">
           <thead>
-            <tr><th>Exam</th><th>Class / section</th><th>Window</th><th class="num">Duration</th><th>Status</th><th>Submissions</th><th></th></tr>
+            <tr><th>Test</th><th>Branch / year</th><th>Window</th><th class="num">Duration</th><th>Status</th><th>Submissions</th><th></th></tr>
           </thead>
           <tbody>${data.exams.map(examRow).join('')}</tbody>
         </table>
       </div>`
     : emptyBlock({
       iconName: 'file',
-      title: 'No exams yet',
-      text: 'Create your first essay exam: pick a subject and class you teach, set the window, duration and violation limit, write the questions, then publish it to your class.',
-      action: `<a class="btn btn-primary" href="/faculty/exams/new" data-link>${icon('plus', 16)} Create your first exam</a>`,
+      title: 'No tests yet',
+      text: `Create your first test for the ${data.branch || 'your'} branch: type a subject and test name, choose the year, add multiple-choice or essay questions, then publish it to that branch and year.`,
+      action: `<a class="btn btn-primary" href="/faculty/exams/new" data-link>${icon('plus', 16)} Create your first test</a>`,
     });
 
   root.innerHTML = shell({
     role: 'faculty',
     active: 'exams',
     eyebrow: data.branch ? `Faculty workspace · ${data.branch} branch` : 'Faculty workspace',
-    title: 'Exams',
-    subtitle: 'Draft, publish and manage your essay exams. Results stay hidden until you release them.',
-    actions: `<a class="btn btn-primary" href="/faculty/exams/new" data-link>${icon('plus', 16)} New exam</a>`,
+    title: 'Tests',
+    subtitle: `Create and manage tests for ${esc(data.branch || 'your')} branch students. A test is visible only to students of its branch and year, and results stay hidden until you release them.`,
+    actions: `<a class="btn btn-primary" href="/faculty/exams/new" data-link>${icon('plus', 16)} New test</a>`,
     content: `
       <div class="stat-grid stat-grid-4">
-        ${statCard({ iconName: 'users', label: 'Students', value: s.student_count, hint: `${s.class_count} class${s.class_count === 1 ? '' : 'es'} you teach` })}
+        ${statCard({ iconName: 'users', label: `${data.branch || 'Branch'} students`, value: s.student_count, hint: `across all years · ${s.year_count} year${s.year_count === 1 ? '' : 's'}` })}
         ${statCard({ iconName: 'play', label: 'Live now', value: s.live_count, hint: `${s.draft_count} draft${s.draft_count === 1 ? '' : 's'}` })}
         ${statCard({ iconName: 'edit', label: 'Awaiting grades', value: s.pending_grading, hint: 'submitted attempts' })}
-        ${statCard({ iconName: 'award', label: 'Results released', value: s.released_count, hint: 'exams visible to students' })}
+        ${statCard({ iconName: 'award', label: 'Results released', value: s.released_count, hint: 'tests visible to students' })}
       </div>
       <section class="card mt-24">
         <div class="card-head">
           <div>
-            <h2 class="card-title">Your exams</h2>
-            <p class="card-sub">Open an exam to manage its window, review submissions, grade and release results.</p>
+            <h2 class="card-title">Your tests</h2>
+            <p class="card-sub">Open a test to manage its window, review submissions, grade and release results.</p>
           </div>
         </div>
         ${examsHtml}
@@ -99,389 +112,254 @@ export async function facultyExamsView(root, ctx) {
   });
 }
 
-/* ----------------------------------------------------------------- classes */
-
-export async function facultyClassesView(root, ctx) {
-  let data = null;
-
-  function paint() {
-    const assignments = data.assignments || [];
-    const list = assignments.length
-      ? `<div class="table-wrap">
-          <table class="table">
-            <thead><tr><th>Subject</th><th>Branch</th><th>Year</th><th>Section</th><th></th></tr></thead>
-            <tbody>
-              ${assignments.map((a) => `
-                <tr>
-                  <td><div class="cell-strong">${esc(a.subject)}</div></td>
-                  <td><span class="chip chip-accent">${esc(a.branch || '—')}</span></td>
-                  <td>${esc(yearLabel(a.year))}</td>
-                  <td><span class="chip chip-accent">${esc(a.section)}</span></td>
-                  <td class="cell-actions">
-                    <button type="button" class="btn btn-sm btn-ghost btn-ghost-danger" data-class-remove="${a.id}" data-label="${esc(a.subject)} · ${esc(a.class_section)}">Remove</button>
-                  </td>
-                </tr>`).join('')}
-            </tbody>
-          </table>
-        </div>`
-      : emptyBlock({
-        iconName: 'layers',
-        title: 'No classes yet',
-        text: 'Add what you teach — a subject and the year + section you teach it to. You can add several subjects and several year/sections. Students and exams you create belong to these classes.',
-      });
-
-    root.innerHTML = shell({
-      role: 'faculty',
-      active: 'classes',
-      eyebrow: data.branch ? `Faculty workspace · ${data.branch} branch` : 'Faculty workspace',
-      title: 'Classes',
-      subtitle: `You teach in the ${esc(data.branch || 'General')} branch. List each subject with the year and section you teach it to — the same year/section can be shared with other faculty teaching different subjects, and its students form one shared roster.`,
-      content: `
-        <section class="card">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">Add a class you teach</h2>
-              <p class="card-sub">Exams can only be created for a subject + year/section listed here, and students can only be added to a year/section you teach.</p>
-            </div>
-          </div>
-          <form id="class-form" class="class-form" novalidate>
-            <div class="field">
-              <label class="label" for="cl-subject">Subject</label>
-              <input class="input" id="cl-subject" maxlength="80" placeholder="e.g. Database Management Systems" autocomplete="off" required>
-            </div>
-            <div class="field">
-              <label class="label" for="cl-year">Year</label>
-              <select class="input" id="cl-year">
-                <option value="1">1st Year</option>
-                <option value="2">2nd Year</option>
-                <option value="3">3rd Year</option>
-                <option value="4">4th Year</option>
-              </select>
-            </div>
-            <div class="field">
-              <label class="label" for="cl-section">Section</label>
-              <input class="input" id="cl-section" maxlength="20" placeholder="e.g. A" autocomplete="off" required>
-            </div>
-            <div class="class-form-action">
-              <button type="submit" class="btn btn-primary" id="add-class">${icon('plus', 16)} Add class</button>
-            </div>
-          </form>
-          <div class="form-error" id="class-error" hidden></div>
-        </section>
-        <section class="card mt-24">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">Your classes</h2>
-              <p class="card-sub">${assignments.length} class${assignments.length === 1 ? '' : 'es'} — subject + year + section.</p>
-            </div>
-          </div>
-          <div id="classes-list">${list}</div>
-        </section>`,
-    });
-    bind();
-  }
-
-  function bind() {
-    const form = root.querySelector('#class-form');
-    const errBox = root.querySelector('#class-error');
-    const showError = (msg) => { errBox.textContent = msg; errBox.hidden = !msg; };
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const subject = root.querySelector('#cl-subject').value.trim();
-      const year = Number(root.querySelector('#cl-year').value);
-      const section = root.querySelector('#cl-section').value.trim().toUpperCase();
-      if (!subject || !section) { showError('Enter the subject and section.'); return; }
-      const btn = root.querySelector('#add-class');
-      btn.disabled = true;
-      showError('');
-      try {
-        await api('POST', '/api/faculty/assignments', { subject, year, section });
-        toast(`Class added: ${subject} — ${yearLabel(year)} · Section ${section}.`, 'success');
-        await reload();
-      } catch (err) {
-        showError(err.message);
-        btn.disabled = false;
-      }
-    });
-    root.querySelectorAll('[data-class-remove]').forEach((btn) => btn.addEventListener('click', async () => {
-      const ok = await confirmDialog({
-        title: 'Remove this class?',
-        message: `<b>${esc(btn.dataset.label)}</b> will be removed from your classes. Students already in the shared roster stay, and exams you created stay — you just won’t be able to add new students or create new exams for it.`,
-        confirmLabel: 'Remove class',
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        await api('DELETE', `/api/faculty/assignments/${btn.dataset.classRemove}`);
-        toast('Class removed.', 'success');
-        await reload();
-      } catch (err) { toast(err.message, 'error'); }
-    }));
-  }
-
-  async function reload() {
-    data = await api('GET', '/api/faculty/assignments');
-    if (ctx.isStale()) return;
-    paint();
-  }
-
-  root.innerHTML = shell({ role: 'faculty', active: 'classes', eyebrow: 'Faculty workspace', title: 'Classes', content: loadingBlock() });
-  try {
-    data = await api('GET', '/api/faculty/assignments');
-  } catch (err) {
-    if (!ctx.isStale()) root.innerHTML = shell({ role: 'faculty', active: 'classes', eyebrow: 'Faculty workspace', title: 'Classes', content: `<div class="card empty-state"><div class="empty-ic">${icon('alert-circle', 26)}</div><h3 class="empty-title">Could not load your classes</h3><p class="empty-text">${esc(err.message)}</p></div>` });
-    return;
-  }
-  if (ctx.isStale()) return;
-  paint();
-}
-
 /* ---------------------------------------------------------------- students */
 
-function classOptions(assignments) {
-  const seen = new Map();
-  for (const a of assignments || []) {
-    const key = `${a.year}|${a.section}`;
-    if (!seen.has(key)) seen.set(key, { year: a.year, section: a.section, label: `${yearLabel(a.year)} · Section ${a.section}` });
+function rowClientValidate(row, allRows) {
+  const errors = { ...(row.errors || {}) };
+  // clear stale client errors; server duplicate errors are kept only while the field is unchanged
+  delete errors.name; delete errors.roll_number; delete errors.email;
+  const name = String(row.name || '').trim();
+  const roll = String(row.roll_number || '').trim();
+  const email = String(row.email || '').trim().toLowerCase();
+  if (!name) errors.name = 'Name is missing.';
+  else if (name.length > 80) errors.name = 'Name is too long (80 characters max).';
+  if (!roll) errors.roll_number = 'Roll number is missing.';
+  else if (roll.length < 2 || roll.length > 40) errors.roll_number = 'Roll number must be 2–40 characters.';
+  else if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(roll)) errors.roll_number = 'Use letters, digits, dots, dashes, underscores or slashes only.';
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = 'Enter a valid email address.';
+  if (roll) {
+    const dupInFile = (allRows || []).filter((r) => String(r.roll_number || '').trim().toLowerCase() === roll.toLowerCase()).length > 1;
+    if (dupInFile && !errors.roll_number) errors.roll_number = 'Duplicate roll number in this file.';
+    if (row._serverRoll && row._serverRoll.toLowerCase() === roll.toLowerCase()) {
+      if (row.duplicate_existing && !errors.roll_number) errors.roll_number = 'A student with this roll number already exists.';
+    } else if (row.duplicate_existing) {
+      row.duplicate_existing = false;
+    }
   }
-  return [...seen.values()].sort((a, b) => a.year - b.year || a.section.localeCompare(b.section));
+  if (email && row._serverEmail && email === row._serverEmail && row._serverEmailError) {
+    errors.email = row._serverEmailError;
+  }
+  row.errors = errors;
+  row.valid = Object.keys(errors).length === 0;
+  return row;
+}
+
+function validateAllRows(rows) {
+  for (const r of rows) rowClientValidate(r, rows);
+  return rows;
+}
+
+export function showCredentialsModal({ title, intro, rows, filename = 'student-credentials.xlsx', endpoint = '/api/faculty/students/credentials.xlsx' }) {
+  const modal = openModal({
+    title,
+    size: 'modal-lg',
+    body: `
+      <p class="modal-text">${intro || ''}</p>
+      <div class="notice notice-warning">${icon('key', 18)}<div><b>Passwords are shown only now.</b> Download the Excel file and distribute it before closing — ExamX stores only password hashes, so the same passwords cannot be viewed again. Use Reset password later to generate new ones.</div></div>
+      <div class="table-wrap credentials-table">
+        <table class="table">
+          <thead><tr><th>Name</th><th>Roll / Username</th><th>Branch</th><th>Year</th><th>Email</th><th>Password</th></tr></thead>
+          <tbody>
+            ${rows.map((r) => `
+              <tr>
+                <td>${esc(r.name)}</td>
+                <td class="cell-strong">${esc(r.username || r.roll_number)}</td>
+                <td><span class="chip chip-accent">${esc(r.branch || '')}</span></td>
+                <td>${esc(yearLabel(r.year))}</td>
+                <td class="cell-sub">${esc(r.email || '')}</td>
+                <td><code class="pw-code">${esc(r.password || '')}</code></td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`,
+    onMount(ctl) {
+      ctl.setActions(`
+        <button type="button" class="btn btn-secondary" data-x="done">Done</button>
+        <button type="button" class="btn btn-primary" data-x="download">${icon('file', 16)} Download Excel</button>`);
+      ctl.actionsEl.querySelector('[data-x="done"]').addEventListener('click', () => ctl.close());
+      const btn = ctl.actionsEl.querySelector('[data-x="download"]');
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await apiDownload('POST', endpoint, { students: rows }, filename);
+          toast('Credentials Excel downloaded.', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+  return modal;
 }
 
 export async function facultyStudentsView(root, ctx) {
   let data = null;
-  let query = '';
+  let yearFilter = 0;
+  let search = '';
+  const selected = new Set();
 
-  function paint() {
-    const assignments = data.assignments || [];
-    const classes = classOptions(assignments);
-    const sections = data.stats.sections || [];
-    const q = query.trim().toLowerCase();
-    const students = data.students.filter((st) => !q
-      || st.name.toLowerCase().includes(q)
-      || st.roll_number.toLowerCase().includes(q)
-      || st.email.toLowerCase().includes(q)
-      || (st.class_section || '').toLowerCase().includes(q));
-
-    const rows = students.map((st) => `
-      <tr>
-        <td>
-          <div class="cell-person">
-            <div class="avatar avatar-sm">${esc(initials(st.name))}</div>
-            <div><div class="cell-strong">${esc(st.name)}</div><div class="cell-sub">${esc(st.email)}</div></div>
-          </div>
-        </td>
-        <td><span class="mono">${esc(st.roll_number)}</span></td>
-        <td><span class="chip chip-accent">${esc(st.class_section)}</span></td>
-        <td>${st.is_active ? '<span class="chip chip-live"><span class="pulse-dot"></span>Active</span>' : '<span class="chip chip-closed">Deactivated</span>'}</td>
-        <td class="num">${st.attempt_count}</td>
-        <td class="cell-actions cell-actions-tight">
-          <button type="button" class="btn btn-sm btn-ghost" data-st-edit="${st.id}">${icon('edit', 14)} Edit</button>
-          <button type="button" class="btn btn-sm btn-ghost" data-st-pw="${st.id}">${icon('key', 14)} Password</button>
-          ${st.is_active
-    ? `<button type="button" class="btn btn-sm btn-ghost btn-ghost-danger" data-st-off="${st.id}">Deactivate</button>`
-    : `<button type="button" class="btn btn-sm btn-ghost" data-st-on="${st.id}">Reactivate</button>`}
-        </td>
-      </tr>`).join('');
-
-    const tableHtml = data.students.length === 0
-      ? emptyBlock({
-        iconName: 'users',
-        title: 'No students yet',
-        text: classes.length
-          ? 'Add the students in the year/section classes you teach. Each student signs in with their college email (or roll number) and the password you set for them — you can change it any time.'
-          : 'First add the classes you teach (subject + year + section) on the Classes page, then add students to those year/sections.',
-        action: classes.length
-          ? `<button type="button" class="btn btn-primary" id="add-student-empty">${icon('plus', 16)} Add your first student</button>`
-          : `<a class="btn btn-primary" href="/faculty/classes" data-link>${icon('layers', 16)} Go to Classes</a>`,
-      })
-      : (students.length
-        ? `<div class="table-wrap"><table class="table">
-            <thead><tr><th>Student</th><th>Roll number</th><th>Class</th><th>Status</th><th class="num">Exams taken</th><th></th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table></div>`
-        : emptyBlock({ iconName: 'search', title: 'No students match your search', text: 'Try a different name, roll number or class.' }));
-
-    root.innerHTML = shell({
-      role: 'faculty',
-      active: 'students',
-      eyebrow: data.branch ? `Faculty workspace · ${data.branch} branch` : 'Faculty workspace',
-      title: 'Students',
-      subtitle: `${data.students.length} student${data.students.length === 1 ? '' : 's'}${sections.length ? ` across ${sections.length} class${sections.length === 1 ? '' : 'es'}` : ''} you teach. This is the shared class roster — every faculty member teaching the same year/section sees the same students (never duplicated). You set and keep their passwords and can change them any time.`,
-      actions: `<button type="button" class="btn btn-primary" id="add-student">${icon('plus', 16)} Add student</button>`,
-      content: `
-        <section class="card">
-          <div class="card-head card-head-toolbar">
-            <div class="search-box">
-              ${icon('search', 16)}
-              <input id="student-search" class="search-input" type="search" placeholder="Search name, roll number, email or class…" value="${esc(query)}" aria-label="Search students">
-            </div>
-            <span class="cell-sub" id="student-count">${students.length} of ${data.students.length} shown</span>
-          </div>
-          <div id="students-table">${tableHtml}</div>
-        </section>`,
+  function visibleStudents() {
+    const q = search.trim().toLowerCase();
+    return data.students.filter((s) => {
+      if (yearFilter && Number(s.year) !== Number(yearFilter)) return false;
+      if (!q) return true;
+      return [s.name, s.roll_number, s.email, yearLabel(s.year)].some((v) => String(v || '').toLowerCase().includes(q));
     });
-    bind();
   }
 
-  function bind() {
-    const search = root.querySelector('#student-search');
-    if (search) {
-      search.addEventListener('input', () => {
-        query = search.value;
-        const pos = search.selectionStart;
-        paint();
-        const next = root.querySelector('#student-search');
-        if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+  function tableHtml() {
+    const list = visibleStudents();
+    const branch = data.branch || '';
+    if (!data.students.length) {
+      return emptyBlock({
+        iconName: 'users',
+        title: `No students in ${branch || 'your branch'} yet`,
+        text: 'Add students one at a time or upload an Excel/CSV/PDF/Word list. Their branch is fixed to yours — select the year, upload or add a student, and ExamX creates their login.',
+        action: `<button type="button" class="btn btn-primary" id="empty-add-student">${icon('plus', 16)} Add a student</button>`,
       });
     }
-    const addBtn = root.querySelector('#add-student') || root.querySelector('#add-student-empty');
-    if (addBtn) addBtn.addEventListener('click', openAddModal);
-
-    root.querySelectorAll('[data-st-edit]').forEach((btn) => btn.addEventListener('click', () => openEditModal(Number(btn.dataset.stEdit))));
-    root.querySelectorAll('[data-st-pw]').forEach((btn) => btn.addEventListener('click', () => openPasswordModal(Number(btn.dataset.stPw))));
-    root.querySelectorAll('[data-st-off]').forEach((btn) => btn.addEventListener('click', async () => {
-      const st = data.students.find((x) => x.id === Number(btn.dataset.stOff));
-      const ok = await confirmDialog({
-        title: 'Deactivate student account?',
-        message: `<b>${esc(st.name)}</b> (${esc(st.roll_number)}) will be signed out and won’t be able to sign in. Their submitted work is kept.`,
-        confirmLabel: 'Deactivate',
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        await api('PATCH', `/api/faculty/students/${st.id}`, { is_active: false });
-        toast(`${st.name} can no longer sign in.`, 'success');
-        await reload();
-      } catch (err) { toast(err.message, 'error'); }
-    }));
-    root.querySelectorAll('[data-st-on]').forEach((btn) => btn.addEventListener('click', async () => {
-      const st = data.students.find((x) => x.id === Number(btn.dataset.stOn));
-      try {
-        await api('PATCH', `/api/faculty/students/${st.id}`, { is_active: true });
-        toast(`${st.name} can sign in again.`, 'success');
-        await reload();
-      } catch (err) { toast(err.message, 'error'); }
-    }));
+    if (!list.length) {
+      return emptyBlock({ iconName: 'search', title: 'No matching students', text: 'Try another year or clear the search.' });
+    }
+    const allVisibleSelected = list.length > 0 && list.every((s) => selected.has(s.id));
+    return `
+      <div class="table-wrap">
+        <table class="table" id="students-table">
+          <thead>
+            <tr>
+              <th class="check-col"><input type="checkbox" id="select-all-students" aria-label="Select all shown students" ${allVisibleSelected ? 'checked' : ''}></th>
+              <th>Student</th><th>Roll / Username</th><th>Year</th><th>Status</th><th class="num">Attempts</th><th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${list.map((s) => `
+              <tr>
+                <td class="check-col"><input type="checkbox" class="student-select" data-id="${s.id}" aria-label="Select ${esc(s.name)}" ${selected.has(s.id) ? 'checked' : ''}></td>
+                <td>
+                  <div class="cell-person">
+                    <div class="avatar avatar-sm">${esc(initials(s.name))}</div>
+                    <div>
+                      <div class="cell-strong">${esc(s.name)}</div>
+                      <div class="cell-sub">${esc(s.email)}</div>
+                    </div>
+                  </div>
+                </td>
+                <td><span class="cell-strong">${esc(s.roll_number)}</span></td>
+                <td><span class="chip chip-accent">${esc(yearLabel(s.year))}</span></td>
+                <td>${s.is_active ? '<span class="chip chip-live"><span class="pulse-dot"></span>Active</span>' : '<span class="chip chip-closed">Deactivated</span>'}</td>
+                <td class="num">${s.attempt_count || 0}</td>
+                <td class="cell-actions">
+                  <button type="button" class="btn btn-sm btn-secondary" data-st-edit="${s.id}">${icon('edit', 14)} Edit</button>
+                  <button type="button" class="btn btn-sm btn-secondary" data-st-reset="${s.id}" data-name="${esc(s.name)}">${icon('refresh', 14)} Reset password</button>
+                  ${s.is_active
+    ? `<button type="button" class="btn btn-sm btn-danger-outline" data-st-off="${s.id}" data-name="${esc(s.name)}">Deactivate</button>`
+    : `<button type="button" class="btn btn-sm btn-secondary" data-st-on="${s.id}" data-name="${esc(s.name)}">Reactivate</button>`}
+                </td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`;
   }
 
-  async function reload() {
-    data = await api('GET', '/api/faculty/dashboard');
-    if (ctx.isStale()) return;
-    paint();
+  function updateSelectionUi() {
+    const btn = root.querySelector('#reset-selected');
+    const count = root.querySelector('#selected-count');
+    if (count) count.textContent = selected.size ? `${selected.size} selected` : '';
+    if (btn) {
+      btn.disabled = selected.size === 0;
+      btn.innerHTML = `${icon('refresh', 14)} Reset password${selected.size ? ` (${selected.size})` : ''}`;
+    }
   }
 
-  function classSelectHtml(id, classes, selected) {
-    return `<select class="input" id="${id}">
-      ${classes.map((c) => `<option value="${c.year}|${esc(c.section)}" ${selected && Number(selected.year) === c.year && selected.section === c.section ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
-    </select>`;
+  function renderTable() {
+    const box = root.querySelector('#students-table-box');
+    box.innerHTML = tableHtml();
+    bindTable();
+    updateSelectionUi();
   }
 
-  function openAddModal() {
-    const classes = classOptions(data.assignments || []);
+  function resetSelection() {
+    selected.clear();
+  }
+
+  function openAddStudent() {
+    const branch = data.branch || '';
     const modal = openModal({
-      title: 'Add student',
+      title: 'Add a student',
       size: 'modal-md',
-      body: classes.length ? `
-        <form id="student-form" class="form-stack" novalidate>
+      body: `
+        <form id="add-student-form" class="form-stack" novalidate>
+          <div class="field">
+            <label class="label" for="as-branch">Branch</label>
+            <input class="input" id="as-branch" value="${esc(branch)}" readonly>
+            <span class="hint">Fixed to your branch — you can only add ${esc(branch)} students.</span>
+          </div>
+          <div class="field">
+            <label class="label" for="as-year">Year</label>
+            <select class="input" id="as-year" required>${yearOptionsHtml(0)}</select>
+          </div>
           <div class="field">
             <label class="label" for="as-name">Full name</label>
-            <input class="input" id="as-name" maxlength="80" placeholder="e.g. Ravi Kumar" autocomplete="off" required>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <label class="label" for="as-roll">Roll number</label>
-              <input class="input" id="as-roll" maxlength="40" placeholder="e.g. 21X1A0501" autocomplete="off" required>
-            </div>
-            <div class="field">
-              <label class="label" for="as-class">Year / section</label>
-              ${classSelectHtml('as-class', classes, classes[0])}
-              <span class="hint">One of the classes you teach. The student joins that class’s shared roster.</span>
-            </div>
+            <input class="input" id="as-name" maxlength="80" placeholder="e.g. Aarav Sharma" autocomplete="off" required>
           </div>
           <div class="field">
-            <label class="label" for="as-email">College email (sign-in ID)</label>
-            <input class="input" id="as-email" type="email" maxlength="254" placeholder="21x1a0501@college.edu" autocomplete="off" required>
-            <span class="hint">Filled from the roll number automatically — edit it if your college uses a different format.</span>
+            <label class="label" for="as-roll">Roll number (username)</label>
+            <input class="input" id="as-roll" maxlength="40" placeholder="e.g. 23IT0101" autocomplete="off" required>
+            <span class="hint">The student signs in with this roll number as their username.</span>
           </div>
           <div class="field">
-            <label class="label" for="as-password">Password</label>
-            <input class="input" id="as-password" type="password" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" required>
-            <span class="hint">You set and keep this password — the student signs in with it straight away. You can change it any time from the Students page.</span>
+            <label class="label" for="as-email">Email (optional)</label>
+            <input class="input" id="as-email" type="email" maxlength="254" placeholder="Leave blank to generate from the roll number" autocomplete="off">
+            <span class="hint">If blank, ExamX generates <code>rollnumber@${esc(data.college_domain || 'college.edu')}</code>. Username = roll number.</span>
           </div>
-        </form>` : `
-        <div class="empty-state">
-          <div class="empty-ic">${icon('layers', 26)}</div>
-          <h3 class="empty-title">Add a class first</h3>
-          <p class="empty-text">Students belong to a year/section class you teach. Add your subjects and classes on the Classes page, then come back to add students.</p>
-          <a class="btn btn-primary" href="/faculty/classes" data-link>${icon('layers', 16)} Go to Classes</a>
-        </div>`,
+          <div class="field">
+            <label class="label" for="as-password">Password (optional)</label>
+            <div class="input-wrap">
+              <input class="input" id="as-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Leave blank to generate a random password">
+              <button type="button" class="input-affix" data-toggle-password="as-password" aria-label="Show password">${icon('eye', 18)}</button>
+            </div>
+            <span class="hint">At least 8 characters. Leave blank and ExamX generates a unique random password, shown once in the credentials download.</span>
+          </div>
+        </form>`,
       onMount(ctl) {
-        if (!classes.length) {
-          ctl.setActions(`<button type="button" class="btn btn-secondary" data-x="cancel">Close</button>`);
-          ctl.actionsEl.querySelector('[data-x="cancel"]').addEventListener('click', () => ctl.close());
-          return;
-        }
         ctl.setActions(`
           <button type="button" class="btn btn-secondary" data-x="cancel">Cancel</button>
-          <button type="submit" form="student-form" class="btn btn-primary" data-x="create">Create student</button>`);
-        const form = ctl.el.querySelector('#student-form');
-        const roll = ctl.el.querySelector('#as-roll');
-        const email = ctl.el.querySelector('#as-email');
-        const createBtn = ctl.actionsEl.querySelector('[data-x="create"]');
-        let emailTouched = false;
-        let lastDerived = '';
+          <button type="submit" form="add-student-form" class="btn btn-primary" data-x="create">Add student</button>`);
+        const form = ctl.el.querySelector('#add-student-form');
+        wirePasswordToggles(ctl.el);
+        const saveBtn = ctl.actionsEl.querySelector('[data-x="create"]');
         ctl.actionsEl.querySelector('[data-x="cancel"]').addEventListener('click', () => ctl.close());
-
-        roll.addEventListener('input', () => {
-          const r = roll.value.trim();
-          const derived = r ? `${r.toLowerCase()}@college.edu` : '';
-          if (!emailTouched || email.value.trim().toLowerCase() === lastDerived) {
-            email.value = derived;
-            lastDerived = derived.toLowerCase();
-          }
-        });
-        email.addEventListener('input', () => {
-          emailTouched = email.value.trim() !== '' && email.value.trim().toLowerCase() !== lastDerived;
-        });
-
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
-          if (createBtn.disabled) return;
-          const [year, section] = ctl.el.querySelector('#as-class').value.split('|');
-          const payload = {
-            name: ctl.el.querySelector('#as-name').value.trim(),
-            roll_number: roll.value.trim(),
-            email: email.value.trim(),
-            year: Number(year),
-            section,
-            password: ctl.el.querySelector('#as-password').value,
-          };
-          if (!payload.name || !payload.roll_number || !payload.email || !payload.year || !payload.section) {
-            ctl.error('Fill in the name, roll number, email and year / section.');
-            return;
-          }
-          if (payload.password.length < 8) {
-            ctl.error('Choose a password with at least 8 characters.');
-            ctl.el.querySelector('#as-password').focus();
-            return;
-          }
-          createBtn.disabled = true;
-          createBtn.textContent = 'Creating…';
+          if (saveBtn.disabled) return;
+          const year = Number(ctl.el.querySelector('#as-year').value);
+          const name = ctl.el.querySelector('#as-name').value.trim();
+          const roll = ctl.el.querySelector('#as-roll').value.trim();
+          const email = ctl.el.querySelector('#as-email').value.trim();
+          const password = ctl.el.querySelector('#as-password').value;
+          if (!year) { ctl.error('Select the student’s year.'); return; }
+          if (!name || !roll) { ctl.error('Enter the student’s name and roll number.'); return; }
+          if (password && password.length < 8) { ctl.error('The password must be at least 8 characters (or leave it blank to generate one).'); return; }
+          saveBtn.disabled = true;
+          saveBtn.textContent = 'Adding…';
           ctl.error('');
           try {
+            const payload = { name, roll_number: roll, email, year, branch };
+            if (password) payload.password = password;
             const res = await api('POST', '/api/faculty/students', payload);
             modal.close();
-            accountCreatedModal({
-              title: 'Student account created',
-              intro: `<b>${esc(payload.name)}</b> can now sign in at the Student workspace. Class: <b>${esc(res.student.class_section)}</b> — every faculty member teaching this class sees them in the shared roster.`,
-              email: res.student.email,
-              note: 'The student signs in with the password you set. You can change it any time with “Password” on the Students page — it can never be viewed, only reset.',
+            showCredentialsModal({
+              title: 'Student added — download credentials',
+              intro: `<b>${esc(name)}</b> was added to <b>${esc(res.student.class_section)}</b> as <b>${esc(res.student.roll_number)}</b>.`,
+              rows: [res.credentials],
             });
             await reload();
           } catch (err) {
             ctl.error(err.message);
-            createBtn.disabled = false;
-            createBtn.textContent = 'Create student';
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Add student';
           }
         });
         setTimeout(() => ctl.el.querySelector('#as-name').focus(), 30);
@@ -490,70 +368,32 @@ export async function facultyStudentsView(root, ctx) {
     return modal;
   }
 
-  function openPasswordModal(id) {
-    const st = data.students.find((x) => x.id === id);
-    if (!st) return;
-    openModal({
-      title: `Change password — ${st.name}`,
-      size: 'modal-md',
-      body: `
-        <form id="student-pw-form" class="form-stack" novalidate>
-          <p class="modal-text">Set a new password for <b>${esc(st.name)}</b> (${esc(st.email)}). They sign in with the new password straight away — the old password stops working and their open sessions are signed out.</p>
-          <div class="field">
-            <label class="label" for="sp-password">New password</label>
-            <input class="input" id="sp-password" type="password" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" required>
-            <span class="hint">Passwords can’t be viewed later — note it down to share with the student.</span>
-          </div>
-        </form>`,
-      onMount(ctl) {
-        ctl.setActions(`
-          <button type="button" class="btn btn-secondary" data-x="cancel">Cancel</button>
-          <button type="submit" form="student-pw-form" class="btn btn-primary" data-x="save">Change password</button>`);
-        const form = ctl.el.querySelector('#student-pw-form');
-        const saveBtn = ctl.actionsEl.querySelector('[data-x="save"]');
-        const pwInput = ctl.el.querySelector('#sp-password');
-        ctl.actionsEl.querySelector('[data-x="cancel"]').addEventListener('click', () => ctl.close());
-        form.addEventListener('submit', async (e) => {
-          e.preventDefault();
-          if (saveBtn.disabled) return;
-          if (pwInput.value.length < 8) { ctl.error('Choose a password with at least 8 characters.'); pwInput.focus(); return; }
-          saveBtn.disabled = true;
-          saveBtn.textContent = 'Saving…';
-          ctl.error('');
-          try {
-            await api('PUT', `/api/faculty/students/${id}/password`, { password: pwInput.value });
-            ctl.close();
-            toast(`Password changed. ${st.name} signs in with the new password.`, 'success');
-            await reload();
-          } catch (err) {
-            ctl.error(err.message);
-            saveBtn.disabled = false;
-            saveBtn.textContent = 'Change password';
-          }
-        });
-        setTimeout(() => pwInput.focus(), 30);
-      },
-    });
-  }
-
-  function openEditModal(id) {
-    const st = data.students.find((x) => x.id === id);
-    if (!st) return;
-    const classes = classOptions(data.assignments || []);
-    if (!classes.some((c) => c.year === Number(st.year) && c.section === st.section)) {
-      classes.unshift({ year: st.year, section: st.section, label: st.class_section || `${yearLabel(st.year)} · Section ${st.section}` });
-    }
+  function openEditStudent(student) {
     const modal = openModal({
       title: 'Edit student',
+      size: 'modal-md',
       body: `
         <form id="edit-student-form" class="form-stack" novalidate>
-          <div class="field"><label class="label" for="es-name">Full name</label>
-            <input class="input" id="es-name" maxlength="80" value="${esc(st.name)}"></div>
-          <div class="field"><label class="label" for="es-class">Year / section</label>
-            ${classSelectHtml('es-class', classes, st)}
-            <span class="hint">Changing the class moves the student to that class’s shared roster and changes which exams they see.</span></div>
-          <div class="field"><label class="label">Sign-in email</label>
-            <input class="input" value="${esc(st.email)}" disabled></div>
+          <div class="field">
+            <label class="label">Roll number / Username</label>
+            <input class="input" value="${esc(student.roll_number)}" readonly>
+          </div>
+          <div class="field">
+            <label class="label" for="es-name">Full name</label>
+            <input class="input" id="es-name" maxlength="80" value="${esc(student.name)}" required>
+          </div>
+          <div class="field">
+            <label class="label" for="es-year">Year</label>
+            <select class="input" id="es-year">${yearOptionsHtml(student.year)}</select>
+          </div>
+          <div class="field">
+            <label class="label" for="es-email">Email</label>
+            <input class="input" id="es-email" type="email" maxlength="254" value="${esc(student.email)}" required>
+          </div>
+          <div class="field">
+            <label class="label">Branch</label>
+            <input class="input" value="${esc(student.branch)}" readonly>
+          </div>
         </form>`,
       onMount(ctl) {
         ctl.setActions(`
@@ -566,29 +406,448 @@ export async function facultyStudentsView(root, ctx) {
           e.preventDefault();
           if (saveBtn.disabled) return;
           const name = ctl.el.querySelector('#es-name').value.trim();
-          const [year, section] = ctl.el.querySelector('#es-class').value.split('|');
-          if (!name) { ctl.error('Name is required.'); return; }
+          const year = Number(ctl.el.querySelector('#es-year').value);
+          const email = ctl.el.querySelector('#es-email').value.trim();
+          if (!name || !year || !email) { ctl.error('Fill in the name, year and email.'); return; }
           saveBtn.disabled = true;
-          ctl.error('');
+          saveBtn.textContent = 'Saving…';
           try {
-            await api('PATCH', `/api/faculty/students/${id}`, { name, year: Number(year), section });
+            await api('PATCH', `/api/faculty/students/${student.id}`, { name, year, email });
             modal.close();
             toast('Student updated.', 'success');
             await reload();
           } catch (err) {
             ctl.error(err.message);
             saveBtn.disabled = false;
+            saveBtn.textContent = 'Save changes';
           }
         });
       },
     });
+    return modal;
+  }
+
+  async function resetPasswords(ids) {
+    const ok = await confirmDialog({
+      title: ids.length === 1 ? 'Reset this student’s password?' : `Reset passwords for ${ids.length} students?`,
+      message: 'New unique random passwords will be generated. The old passwords stop working immediately and a fresh credentials Excel file will be available to download.',
+      confirmLabel: ids.length === 1 ? 'Reset password' : `Reset ${ids.length} passwords`,
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await api('POST', '/api/faculty/students/reset-password', { student_ids: ids });
+      resetSelection();
+      showCredentialsModal({
+        title: 'New passwords generated — download credentials',
+        intro: `${res.count} student password${res.count === 1 ? '' : 's'} reset. The old password${res.count === 1 ? ' no longer works' : 's no longer work'}.`,
+        rows: res.credentials,
+        filename: 'reset-student-credentials.xlsx',
+      });
+      await reload();
+    } catch (err) { toast(err.message, 'error'); }
+  }
+
+  function openBulkUpload() {
+    const branch = data.branch || '';
+    let targetYear = 0;
+    let previewRows = [];
+    let fileLabel = '';
+    let busy = false;
+
+    const modal = openModal({
+      title: 'Bulk upload students',
+      size: 'modal-lg',
+      body: `
+        <div class="upload-target" id="bu-target">
+          <div><span class="upload-target-label">Branch</span> <span class="chip chip-accent">${esc(branch)}</span> <span class="hint-inline">fixed to your branch</span></div>
+          <div id="bu-target-year"><span class="upload-target-label">Year</span> <span class="chip chip-muted">Choose a year first</span></div>
+        </div>
+        <div class="upload-controls">
+          <div class="field">
+            <label class="label" for="bu-year">Year of the students in the file</label>
+            <select class="input" id="bu-year" required>${yearOptionsHtml(0)}</select>
+          </div>
+          <div class="field">
+            <label class="label" for="bu-branch">Branch</label>
+            <input class="input" id="bu-branch" value="${esc(branch)}" readonly>
+          </div>
+          <div class="field">
+            <label class="label" for="bu-password">Common password for all students</label>
+            <div class="input-wrap">
+              <input class="input" id="bu-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" required>
+              <button type="button" class="input-affix" data-toggle-password="bu-password" aria-label="Show password">${icon('eye', 18)}</button>
+            </div>
+            <span class="hint">Username = roll number. This one password is set for every student in the file; only its hash is stored.</span>
+          </div>
+          <div class="field field-actions">
+            <button type="button" class="btn btn-secondary" id="download-student-template">${icon('file', 16)} Download sample Excel template</button>
+          </div>
+        </div>
+        <div class="field upload-file-field">
+          <label class="label" for="bu-file">Upload file — Excel (.xlsx), CSV, PDF or Word (.docx)</label>
+          <input class="input" type="file" id="bu-file" accept=".xlsx,.xls,.csv,.tsv,.pdf,.docx" disabled>
+          <span class="hint" id="bu-file-hint">Select the year and enter the common password above to enable upload. Every student in the file is added to the selected year and the ${esc(branch)} branch.</span>
+        </div>
+        <div class="form-error" id="bu-error" hidden></div>
+        <div id="bu-preview"></div>`,
+      onMount(ctl) {
+        ctl.setActions(`
+          <button type="button" class="btn btn-secondary" data-x="cancel">Close</button>
+          <button type="button" class="btn btn-primary" id="bu-save" disabled>Confirm & create students</button>`);
+        const yearEl = ctl.el.querySelector('#bu-year');
+        const pwEl = ctl.el.querySelector('#bu-password');
+        const fileEl = ctl.el.querySelector('#bu-file');
+        const hintEl = ctl.el.querySelector('#bu-file-hint');
+        const errorEl = ctl.el.querySelector('#bu-error');
+        const previewEl = ctl.el.querySelector('#bu-preview');
+        const saveBtn = ctl.actionsEl.querySelector('#bu-save');
+        const targetYearEl = ctl.el.querySelector('#bu-target-year');
+        ctl.actionsEl.querySelector('[data-x="cancel"]').addEventListener('click', () => ctl.close());
+        wirePasswordToggles(ctl.el);
+
+        function showError(msg) { errorEl.textContent = msg || ''; errorEl.hidden = !msg; }
+        const passwordReady = () => pwEl.value.length >= 8;
+        const saveDisabled = () => busy || !targetYear || !passwordReady() || !previewRows.length || previewRows.some((r) => !r.valid);
+
+        function syncUploadState() {
+          const y = Number(yearEl.value);
+          const okPw = passwordReady();
+          fileEl.disabled = busy || !y || !okPw;
+          if (!y) {
+            hintEl.textContent = 'Select the year and enter the common password above to enable upload. Every student in the file is added to the selected year and the branch shown above.';
+          } else if (!okPw) {
+            hintEl.textContent = 'Enter a common password (at least 8 characters) to enable upload. Username = roll number for every student.';
+          } else {
+            hintEl.textContent = `Every student in the file is added to ${branch} · ${yearLabel(y)} with username = roll number and the common password above.`;
+          }
+          saveBtn.disabled = saveDisabled();
+        }
+
+        function setBusy(b) {
+          busy = b;
+          ctl.setBusy(b);
+          syncUploadState();
+          if (b) saveBtn.disabled = true;
+        }
+
+        function renderPreview() {
+          const validCount = previewRows.filter((r) => r.valid).length;
+          const errorCount = previewRows.length - validCount;
+          if (!previewRows.length && !fileLabel) { previewEl.innerHTML = ''; saveBtn.disabled = true; return; }
+          previewEl.innerHTML = `
+            <div class="upload-preview-head">
+              <div>
+                <div class="upload-preview-title">Adding <b>${previewRows.length}</b> student${previewRows.length === 1 ? '' : 's'} to <span class="chip chip-accent">${esc(branch)} · ${esc(yearLabel(targetYear))}</span></div>
+                <div class="cell-sub">${esc(fileLabel)} · ${validCount} valid · ${errorCount} need attention</div>
+              </div>
+              <div class="cell-sub">${errorCount ? 'Correct the highlighted cells before saving.' : 'All rows look good — you can save.'}</div>
+            </div>
+            ${previewRows.length ? `
+            <div class="table-wrap upload-preview-table">
+              <table class="table">
+                <thead><tr><th>#</th><th>Name</th><th>Roll number</th><th>Email (optional)</th><th>Status</th><th></th></tr></thead>
+                <tbody>
+                  ${previewRows.map((r, idx) => {
+    const errs = r.errors || {};
+    const statusText = r.valid ? 'Ready' : Object.values(errs).join(' ');
+    return `
+                    <tr class="${r.valid ? '' : 'row-invalid'}" data-row="${idx}">
+                      <td>${r.row_number ?? idx + 1}</td>
+                      <td>
+                        <input class="input input-sm ${errs.name ? 'input-error' : ''}" data-field="name" value="${esc(r.name || '')}" aria-label="Name for row ${idx + 1}">
+                        ${errs.name ? `<div class="cell-error">${esc(errs.name)}</div>` : ''}
+                      </td>
+                      <td>
+                        <input class="input input-sm ${errs.roll_number ? 'input-error' : ''}" data-field="roll_number" value="${esc(r.roll_number || '')}" aria-label="Roll number for row ${idx + 1}">
+                        ${errs.roll_number ? `<div class="cell-error">${esc(errs.roll_number)}</div>` : ''}
+                      </td>
+                      <td>
+                        <input class="input input-sm ${errs.email ? 'input-error' : ''}" data-field="email" value="${esc(r.email || '')}" placeholder="${r.generated_email ? `Auto: ${esc(r.generated_email)}` : 'Optional'}" aria-label="Email for row ${idx + 1}">
+                        ${errs.email ? `<div class="cell-error">${esc(errs.email)}</div>` : ''}
+                      </td>
+                      <td>${r.valid ? '<span class="chip chip-live">Ready</span>' : `<span class="chip chip-closed">Fix needed</span>`}</td>
+                      <td class="cell-actions"><button type="button" class="btn btn-sm btn-ghost btn-ghost-danger" data-remove-row="${idx}">Remove</button></td>
+                    </tr>`;
+  }).join('')}
+                </tbody>
+              </table>
+            </div>` : '<div class="cell-sub">No rows found — fix the file and upload again, or correct it in Excel and retry.</div>'}`;
+          bindPreview();
+          saveBtn.disabled = saveDisabled();
+        }
+
+        function bindPreview() {
+          previewEl.querySelectorAll('[data-remove-row]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              previewRows.splice(Number(btn.dataset.removeRow), 1);
+              validateAllRows(previewRows);
+              renderPreview();
+            });
+          });
+          previewEl.querySelectorAll('input[data-field]').forEach((input) => {
+            input.addEventListener('input', () => {
+              const tr = input.closest('tr');
+              const row = previewRows[Number(tr.dataset.row)];
+              const field = input.dataset.field;
+              row[field] = input.value;
+              if (field === 'email') {
+                row.email = input.value.trim();
+                if (row._serverEmail && row.email.toLowerCase() !== row._serverEmail) row._serverEmailError = '';
+              }
+              validateAllRows(previewRows);
+              // update error text and classes without losing the focused input
+              const errs = row.errors || {};
+              tr.classList.toggle('row-invalid', !row.valid);
+              const cells = tr.querySelectorAll('td');
+              cells[1].querySelector('.cell-error')?.remove();
+              cells[2].querySelector('.cell-error')?.remove();
+              cells[3].querySelector('.cell-error')?.remove();
+              input.classList.toggle('input-error', !!errs[field]);
+              ['name', 'roll_number', 'email'].forEach((f, i) => {
+                const cell = cells[i + 1];
+                const inp = cell.querySelector('input');
+                inp.classList.toggle('input-error', !!errs[f]);
+                let errEl = cell.querySelector('.cell-error');
+                if (errs[f]) {
+                  if (!errEl) { errEl = document.createElement('div'); errEl.className = 'cell-error'; cell.appendChild(errEl); }
+                  errEl.textContent = errs[f];
+                } else if (errEl) errEl.remove();
+              });
+              cells[4].innerHTML = row.valid ? '<span class="chip chip-live">Ready</span>' : '<span class="chip chip-closed">Fix needed</span>';
+              const validCount = previewRows.filter((r) => r.valid).length;
+              const errCount = previewRows.length - validCount;
+              const sub = previewEl.querySelector('.upload-preview-head .cell-sub');
+              if (sub) sub.textContent = `${fileLabel} · ${validCount} valid · ${errCount} need attention`;
+              saveBtn.disabled = saveDisabled();
+            });
+          });
+        }
+
+        yearEl.addEventListener('change', () => {
+          const y = Number(yearEl.value);
+          targetYear = y;
+          targetYearEl.innerHTML = y
+            ? `<span class="upload-target-label">Year</span> <span class="chip chip-accent">${esc(yearLabel(y))}</span>`
+            : `<span class="upload-target-label">Year</span> <span class="chip chip-muted">Choose a year first</span>`;
+          if (!y) {
+            previewRows = []; fileLabel = ''; fileEl.value = '';
+            previewEl.innerHTML = ''; saveBtn.disabled = true;
+          }
+          syncUploadState();
+          showError('');
+        });
+
+        pwEl.addEventListener('input', () => {
+          syncUploadState();
+        });
+
+        fileEl.addEventListener('change', async () => {
+          const file = fileEl.files && fileEl.files[0];
+          if (!file || !targetYear) return;
+          if (!passwordReady()) { showError('Enter the common password (at least 8 characters) before uploading.'); fileEl.value = ''; return; }
+          showError('');
+          setBusy(true);
+          try {
+            const dataBase64 = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.onerror = () => reject(new Error('Could not read the selected file.'));
+              reader.readAsDataURL(file);
+            });
+            const res = await api('POST', '/api/faculty/students/import/preview', { filename: file.name, data_base64: dataBase64, year: targetYear });
+            previewRows = (res.rows || []).map((r) => ({
+              ...r,
+              _serverRoll: r.roll_number || '',
+              _serverEmail: (r.email || '').toLowerCase(),
+              _serverEmailError: (r.errors && r.errors.email) || '',
+            }));
+            fileLabel = file.name;
+            validateAllRows(previewRows);
+            renderPreview();
+          } catch (err) {
+            previewRows = []; fileLabel = '';
+            previewEl.innerHTML = '';
+            showError(err.message);
+          } finally {
+            fileEl.value = '';
+            setBusy(false);
+          }
+        });
+
+        ctl.el.querySelector('#download-student-template').addEventListener('click', async () => {
+          try {
+            await apiDownload('GET', '/api/faculty/students/import-template.xlsx', undefined, 'student-upload-template.xlsx');
+          } catch (err) { toast(err.message, 'error'); }
+        });
+
+        saveBtn.addEventListener('click', async () => {
+          if (saveDisabled()) return;
+          if (!passwordReady()) { showError('Enter the common password (at least 8 characters) before saving.'); pwEl.focus(); return; }
+          setBusy(true);
+          showError('');
+          try {
+            const res = await api('POST', '/api/faculty/students/import', {
+              year: targetYear,
+              password: pwEl.value,
+              rows: previewRows.map((r) => ({
+                row_number: r.row_number, name: r.name, roll_number: r.roll_number, email: r.email,
+              })),
+            });
+            modal.close();
+            showCredentialsModal({
+              title: `${res.count} student${res.count === 1 ? '' : 's'} added — download credentials`,
+              intro: `All students were added to <b>${esc(res.class_section)}</b>.`,
+              rows: res.credentials,
+            });
+            await reload();
+          } catch (err) {
+            if (err.data && Array.isArray(err.data.rows)) {
+              previewRows = err.data.rows.map((r) => ({
+                ...r,
+                _serverRoll: r.roll_number || '',
+                _serverEmail: (r.email || '').toLowerCase(),
+                _serverEmailError: (r.errors && r.errors.email) || '',
+              }));
+              renderPreview();
+            }
+            showError(err.message);
+          } finally {
+            setBusy(false);
+          }
+        });
+        ctl.error = (msg) => { showError(msg); };
+      },
+    });
+    return modal;
+  }
+
+  function bindTable() {
+    const box = root.querySelector('#students-table-box');
+    if (!box) return;
+    const selectAll = box.querySelector('#select-all-students');
+    if (selectAll) {
+      selectAll.addEventListener('change', () => {
+        for (const s of visibleStudents()) {
+          if (selectAll.checked) selected.add(s.id); else selected.delete(s.id);
+        }
+        renderTable();
+      });
+    }
+    box.querySelectorAll('.student-select').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const id = Number(cb.dataset.id);
+        if (cb.checked) selected.add(id); else selected.delete(id);
+        updateSelectionUi();
+      });
+    });
+    box.querySelectorAll('[data-st-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const s = data.students.find((x) => String(x.id) === btn.dataset.stEdit);
+        if (s) openEditStudent(s);
+      });
+    });
+    box.querySelectorAll('[data-st-reset]').forEach((btn) => {
+      btn.addEventListener('click', () => resetPasswords([Number(btn.dataset.stReset)]));
+    });
+    box.querySelectorAll('[data-st-off]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const ok = await confirmDialog({
+          title: 'Deactivate student account?',
+          message: `<b>${esc(btn.dataset.name)}</b> will be signed out and cannot sign in until reactivated.`,
+          confirmLabel: 'Deactivate',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api('PATCH', `/api/faculty/students/${btn.dataset.stOff}`, { is_active: false });
+          toast('Student deactivated.', 'success');
+          await reload();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    });
+    box.querySelectorAll('[data-st-on]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api('PATCH', `/api/faculty/students/${btn.dataset.stOn}`, { is_active: true });
+          toast('Student reactivated.', 'success');
+          await reload();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    });
+    box.querySelector('#empty-add-student')?.addEventListener('click', openAddStudent);
+  }
+
+  function paint() {
+    const s = data.stats;
+    const branch = data.branch || '';
+    root.innerHTML = shell({
+      role: 'faculty',
+      active: 'students',
+      eyebrow: `Faculty workspace · ${branch} branch`,
+      title: 'Students',
+      subtitle: `Every student in the <b>${esc(branch)}</b> branch across all years (1st–4th). All ${esc(branch)} faculty share this roster; other branches are never visible.`,
+      actions: `
+        <button type="button" class="btn btn-secondary" id="bulk-upload">${icon('file', 16)} Bulk upload</button>
+        <button type="button" class="btn btn-primary" id="new-student">${icon('plus', 16)} Add student</button>`,
+      content: `
+        <div class="stat-grid stat-grid-3">
+          ${statCard({ iconName: 'users', label: `${branch} students`, value: s.student_count, hint: `${s.active_student_count} active across ${s.year_count} year${s.year_count === 1 ? '' : 's'}` })}
+          ${statCard({ iconName: 'book', label: 'Branch', value: branch, hint: 'fixed to your faculty account' })}
+          ${statCard({ iconName: 'file', label: 'Tests in branch', value: s.exam_count, hint: `${s.live_count} live · ${s.pending_grading} awaiting grades` })}
+        </div>
+        <section class="card mt-24">
+          <div class="card-head roster-head">
+            <div>
+              <h2 class="card-title">${esc(branch)} branch roster</h2>
+              <p class="card-sub">Students added by any ${esc(branch)} faculty member appear here for everyone in the branch. Credentials are downloaded once after creation or reset.</p>
+            </div>
+            <div class="roster-tools">
+              <input class="input input-sm" id="student-search" type="search" placeholder="Search name, roll or email" value="${esc(search)}" aria-label="Search students">
+              <select class="input input-sm" id="year-filter" aria-label="Filter by year">
+                <option value="0">All years</option>
+                ${[1, 2, 3, 4].map((y) => `<option value="${y}" ${Number(yearFilter) === y ? 'selected' : ''}>${yearLabel(y)}</option>`).join('')}
+              </select>
+              <span class="cell-sub" id="selected-count"></span>
+              <button type="button" class="btn btn-sm btn-secondary" id="reset-selected" disabled>${icon('refresh', 14)} Reset password</button>
+            </div>
+          </div>
+          <div id="students-table-box">${tableHtml()}</div>
+        </section>`,
+    });
+    bind();
+    bindTable();
+    updateSelectionUi();
+  }
+
+  function bind() {
+    root.querySelector('#new-student').addEventListener('click', openAddStudent);
+    root.querySelector('#bulk-upload').addEventListener('click', openBulkUpload);
+    root.querySelector('#reset-selected').addEventListener('click', () => resetPasswords([...selected]));
+    root.querySelector('#student-search').addEventListener('input', (e) => {
+      search = e.target.value;
+      renderTable();
+    });
+    root.querySelector('#year-filter').addEventListener('change', (e) => {
+      yearFilter = Number(e.target.value) || 0;
+      renderTable();
+    });
+  }
+
+  async function reload() {
+    data = await api('GET', '/api/faculty/dashboard');
+    if (ctx.isStale()) return;
+    // Drop selection entries that no longer exist.
+    const ids = new Set(data.students.map((s) => s.id));
+    for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
+    paint();
   }
 
   root.innerHTML = shell({ role: 'faculty', active: 'students', eyebrow: 'Faculty workspace', title: 'Students', content: loadingBlock() });
   try {
     data = await api('GET', '/api/faculty/dashboard');
   } catch (err) {
-    if (!ctx.isStale()) root.innerHTML = shell({ role: 'faculty', active: 'students', eyebrow: 'Faculty workspace', title: 'Students', content: `<div class="card empty-state"><div class="empty-ic">${icon('alert-circle', 26)}</div><h3 class="empty-title">Could not load your students</h3><p class="empty-text">${esc(err.message)}</p></div>` });
+    if (!ctx.isStale()) root.innerHTML = shell({ role: 'faculty', active: 'students', eyebrow: 'Faculty workspace', title: 'Students', content: `<div class="card empty-state"><div class="empty-ic">${icon('alert-circle', 26)}</div><h3 class="empty-title">Could not load students</h3><p class="empty-text">${esc(err.message)}</p></div>` });
     return;
   }
   if (ctx.isStale()) return;

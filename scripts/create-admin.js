@@ -1,48 +1,50 @@
 #!/usr/bin/env node
 /**
- * Create another ExamX administrator — one per branch of the college.
+ * Create a new college administrator account from the command line.
  *
- *   npm run admin:create -- --username admin1 --branch CSE
- *   npm run admin:create -- --username admin2 --branch IT --name "Ravi Teja" --college "Sunrise Institute of Technology"
- *   npm run admin:create -- --username admin1 --branch CSE --db /path/to/pgdata     (or a postgres:// URL)
+ * In the app, anyone can use "Create New Admin" on the admin sign-in page
+ * (`/admin/register`). This script is the operator equivalent: each
+ * administrator has a unique username and a password that cannot be changed
+ * inside the app, and each administrator sees only their own college's data.
  *
- * Administrators are branch-specific: they sign in at /admin/login with their
- * own username, create and manage faculty accounts only within their own
- * branch, and never see another administrator's faculty, students or exams.
- * A branch can belong to only one administrator.
+ *   npm run admin:create -- --username admin2 --password "StrongPass-123" --college "North College"
+ *   npm run admin:create -- --username admin2 --password "StrongPass-123" --college "North College" --name "North Admin"
+ *   npm run admin:create -- --db /path/to/pgdata ...   (local data directory or postgres:// URL)
  *
- * No password is set here: like the bootstrap `admin` account, a new
- * administrator chooses their own password the first time they sign in.
- * The database is read from --db, then DATABASE_URL, then ./data/pgdata.
+ * If no administrator exists yet (fresh local database), running with no
+ * arguments creates the bootstrap `admin` account without a password; its
+ * first sign-in sets the password.
  */
 import { openDb } from '../src/db.js';
-
-const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
-const normCode = (v) => String(v == null ? '' : v).trim().toUpperCase();
+import { hashPassword } from '../src/crypto.js';
 
 function usage() {
-  console.log(`Usage: npm run admin:create -- --username <name> --branch <branch> [options]
+  console.log(`Usage: npm run admin:create -- [options]
+
+Create a new college administrator with a unique username and password.
+In the app, use "Create New Admin" on /admin/login instead.
 
 Options:
-  --username <name>     Sign-in username (3–32 chars: letters, digits, . _ -)   required
-  --branch <name>       Branch this administrator manages (e.g. CSE, IT)        required
-  --name <name>         Display name for the administrator
-  --college <name>      College / institution name (shown in the workspace)
+  --username <name>     Unique administrator username (3-40 letters, digits, . _ -)
+  --password <value>    Password (8-128 chars). Required for a new administrator.
+  --college <name>      College name (required)
+  --name <name>         Administrator display name (default: "<college> Administrator")
+  --email <email>       Optional administrator email
+  --domain <domain>     Optional generated-email domain (default: <college-slug>.edu)
   --db <path|url>       Local data directory or postgres:// URL (default: DATABASE_URL or data/pgdata)
   --help                Show this help
 
-The new administrator signs in at /admin/login and chooses their own password
-on that first sign-in. Each branch belongs to one administrator; faculty
-created by this administrator always belong to its branch.`);
+With no options on a fresh database, creates the bootstrap "admin" account
+with no password; its first sign-in at /admin/login sets the password.`);
 }
 
 function parseArgs(argv) {
   const out = {};
-  const takesValue = ['--username', '--name', '--college', '--branch', '--db'];
+  const valued = ['--username', '--password', '--college', '--name', '--email', '--domain', '--db'];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') { out.help = true; continue; }
-    if (takesValue.includes(arg)) {
+    if (valued.includes(arg)) {
       const value = argv[i + 1];
       if (value === undefined || value === '') { console.error(`Missing value for ${arg}.`); process.exit(1); }
       out[arg.slice(2)] = value;
@@ -59,29 +61,6 @@ function parseArgs(argv) {
 const args = parseArgs(process.argv.slice(2));
 if (args.help) { usage(); process.exit(0); }
 
-const username = String(args.username || '').trim().toLowerCase();
-if (!username) {
-  console.error('The --username is required.\n');
-  usage();
-  process.exit(1);
-}
-if (!USERNAME_RE.test(username)) {
-  console.error('The username must be 3–32 characters: lowercase letters, digits, dots, dashes or underscores, starting with a letter or digit.');
-  process.exit(1);
-}
-const branch = normCode(args.branch);
-if (!branch) {
-  console.error('The --branch is required (for example: --branch CSE).\n');
-  usage();
-  process.exit(1);
-}
-if (branch.length > 40) {
-  console.error('The branch must be at most 40 characters.');
-  process.exit(1);
-}
-const name = (args.name || '').trim() || 'ExamX Administrator';
-const college = (args.college || '').trim() || null;
-
 let db;
 try {
   db = openDb(args.db || undefined);
@@ -91,29 +70,61 @@ try {
 }
 
 try {
-  const existing = db.prepare('SELECT id, username FROM admins WHERE lower(username) = ?').get(username);
-  const branchOwner = db.prepare('SELECT id, username FROM admins WHERE lower(branch) = lower(?)').get(branch);
-  if (existing) {
-    console.error(`An administrator with the username "${username}" already exists.`);
-    process.exitCode = 1;
-  } else if (branchOwner) {
-    console.error(`The ${branch} branch already belongs to another administrator (${branchOwner.username}). Each branch can have only one administrator.`);
-    process.exitCode = 1;
-  } else {
+  const existingCount = db.prepare('SELECT COUNT(*) AS n FROM admins').get().n;
+  if (!args.username && !args.password && !args.college && existingCount === 0) {
     const ts = new Date().toISOString();
-    // password_hash stays NULL: the first sign-in chooses the password.
-    db.prepare('INSERT INTO admins (username, name, email, college, branch, password_hash, created_at) VALUES (?, ?, NULL, ?, ?, NULL, ?)')
-      .run(username, name, college, branch, ts);
-    console.log('');
-    console.log('Administrator account created.');
-    console.log(`  Username: ${username}`);
-    console.log(`  Branch:   ${branch}`);
-    if (college) console.log(`  College:  ${college}`);
-    console.log('  Password: not set yet — the first sign-in at /admin/login chooses it.');
-    console.log('');
-    console.log(`This administrator manages the ${branch} branch only: they create and manage only`);
-    console.log(`their own ${branch} faculty accounts, and nobody else can see that branch.`);
+    db.prepare('INSERT INTO admins (username, name, email, college, college_domain, branch, password_hash, created_at) VALUES (?, ?, NULL, NULL, NULL, NULL, NULL, ?)')
+      .run('admin', 'ExamX Administrator', ts);
+    console.log('Created the bootstrap administrator "admin" with no password; its first sign-in at /admin/login sets the password.');
+    process.exitCode = 0;
+  } else {
+    const username = String(args.username || '').trim();
+    const password = String(args.password || '');
+    const college = String(args.college || '').trim();
+    const name = String(args.name || '').trim() || `${college} Administrator`;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,39}$/.test(username)) {
+      console.error('Username must be 3-40 characters: letters, digits, dot, underscore or hyphen, starting with a letter or digit.');
+      process.exit(1);
+    }
+    if (password.length < 8 || password.length > 128) {
+      console.error('Password must be 8-128 characters.');
+      process.exit(1);
+    }
+    if (!college) {
+      console.error('--college is required when creating a new administrator.');
+      process.exit(1);
+    }
+    const taken = db.prepare('SELECT id FROM admins WHERE lower(username) = ?').get(username.toLowerCase());
+    if (taken) {
+      console.error(`The username "${username}" is already taken. Each administrator signs in with a unique username.`);
+      process.exit(1);
+    }
+    const domainArg = String(args.domain || '').trim().toLowerCase();
+    if (domainArg && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domainArg)) {
+      console.error('--domain must be a valid domain such as north.edu.');
+      process.exit(1);
+    }
+    const collegeSlug = college.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const domain = domainArg || `${collegeSlug || 'college'}.edu`;
+    const emailArg = String(args.email || '').trim().toLowerCase();
+    if (emailArg && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailArg)) {
+      console.error('--email must be a valid email address.');
+      process.exit(1);
+    }
+    if (emailArg) {
+      const eTaken = db.prepare('SELECT id FROM admins WHERE lower(email) = ?').get(emailArg);
+      if (eTaken) { console.error(`The email "${emailArg}" is already in use.`); process.exit(1); }
+    }
+    const ts = new Date().toISOString();
+    db.prepare(`INSERT INTO admins (username, name, email, college, college_domain, branch, password_hash, password_set_at, created_at)
+                VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`)
+      .run(username, name, emailArg || null, college, domain, hashPassword(password), ts, ts);
+    console.log(`Created administrator "${username}" for "${college}" (email domain ${domain}).`);
+    console.log('The password was set at creation and cannot be changed inside the app.');
   }
+} catch (err) {
+  console.error(`Could not create the administrator: ${err.message}`);
+  process.exitCode = 1;
 } finally {
   try { db.close(); } catch { /* ignore */ }
 }

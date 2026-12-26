@@ -123,6 +123,8 @@ function renderBriefing(root, ctx, data) {
   document.title = `${data.exam.title} · ExamX`;
   const e = data.exam;
   const totalMarks = data.questions.reduce((n, q) => n + q.max_marks, 0);
+  const mcqCount = data.questions.filter((q) => q.question_type === 'mcq').length;
+  const essayCount = data.questions.length - mcqCount;
   const hasDiagram = data.questions.some((q) => q.requires_diagram);
   const hasFullscreen = fsSupported();
   root.innerHTML = `
@@ -134,7 +136,7 @@ function renderBriefing(root, ctx, data) {
         <div class="brief-meta">
           <div>${icon('calendar', 17)}<div><span>Exam window</span><b>${esc(fmtWindow(e.start_at, e.end_at))}</b></div></div>
           <div>${icon('clock', 17)}<div><span>Duration</span><b>${esc(fmtDuration(e.duration_minutes))} per attempt</b></div></div>
-          <div>${icon('file', 17)}<div><span>Questions</span><b>${data.questions.length} essay${data.questions.length === 1 ? '' : 's'} · ${totalMarks} marks</b></div></div>
+          <div>${icon('file', 17)}<div><span>Questions</span><b>${data.questions.length} question${data.questions.length === 1 ? '' : 's'}${mcqCount ? ` · ${mcqCount} multiple choice` : ''}${essayCount ? ` · ${essayCount} essay` : ''} · ${totalMarks} marks</b></div></div>
           <div>${icon('shield', 17)}<div><span>Violation limit</span><b>${e.violation_threshold} violation${e.violation_threshold === 1 ? '' : 's'}</b></div></div>
         </div>
         <div class="brief-rules">
@@ -144,6 +146,7 @@ function renderBriefing(root, ctx, data) {
             <li>${icon('clock', 17)}<span><b>The timer is synced to the server</b>, not your device. It starts the moment you click Start. When it reaches zero — or when the exam window closes, whichever comes first — your exam is submitted automatically.</span></li>
             <li>${icon('shield', 17)}<span><b>Stay in this tab.</b> Tab switches, switching to another app and paste attempts are each recorded as a violation. Reaching <b>${e.violation_threshold}</b> auto-submits your exam.</span></li>
             ${hasFullscreen ? `<li>${icon('maximize', 17)}<span><b>Fullscreen is enforced.</b> The exam runs in fullscreen — leaving fullscreen is recorded as a violation (just like switching tabs) and you’ll be asked to re-enter fullscreen straight away.</span></li>` : ''}
+            ${mcqCount ? `<li>${icon('check-circle', 17)}<span><b>Multiple-choice questions are auto-scored</b> against the correct option. Wrong and unanswered questions score 0 — there is no negative marking.</span></li>` : ''}
             ${hasDiagram ? `<li>${icon('camera', 17)}<span><b>Some questions need a diagram photo.</b> When a question says “Diagram photo required”, draw your diagram on paper and capture it with your device camera — it is attached to that question’s answer.</span></li>` : ''}
             <li>${icon('clipboard', 17)}<span><b>Copy, cut, paste and right-click are disabled</b> while you answer — including paste and keyboard-suggestion insertions on mobile keyboards. Answers can only be typed.</span></li>
             <li>${icon('check-circle', 17)}<span><b>Answers autosave every 20 seconds</b>, so nothing is lost on a crash or accidental close.</span></li>
@@ -189,7 +192,7 @@ export async function examRoomView(root, ctx) {
     messagePage(root, {
       iconName: err.status === 404 ? 'search' : 'alert-circle',
       title: err.status === 404 ? 'Exam not found' : 'Could not open this exam',
-      text: err.status === 404 ? 'This exam doesn’t exist or isn’t assigned to your class / section.' : err.message,
+      text: err.status === 404 ? 'This exam doesn’t exist or isn’t available for your branch and year.' : err.message,
     });
     return;
   }
@@ -243,6 +246,10 @@ function mountRoom(root, ctx, session) {
     const a = session.answers.find((x) => x.question_id === q.id);
     return [q.id, a ? (a.answer_text || '') : ''];
   }));
+  const selectedMap = new Map(questions.map((q) => {
+    const a = session.answers.find((x) => x.question_id === q.id);
+    return [q.id, a && a.selected_option ? String(a.selected_option).toUpperCase() : ''];
+  }));
   const diagramMap = new Map();
   for (const a of session.answers) {
     if (a.diagram_image) diagramMap.set(a.question_id, { image: a.diagram_image, savedAt: a.diagram_saved_at || null });
@@ -250,6 +257,7 @@ function mountRoom(root, ctx, session) {
 
   const st = {
     answers: answerMap,
+    selected: selectedMap,
     diagrams: diagramMap,
     violationCount: session.submission.violation_count,
     threshold: session.threshold,
@@ -263,6 +271,7 @@ function mountRoom(root, ctx, session) {
     leaving: false,
     status: 'in_progress',
     lastSavedAtIso: null,
+    timeoutStarted: false,
     timers: [],
     fsSupported: fsSupported(),
     fsEver: !!fsElement(),
@@ -273,8 +282,14 @@ function mountRoom(root, ctx, session) {
   const activeSave = { p: null };
   let tornDown = false;
 
+  const questionById = new Map(questions.map((q) => [q.id, q]));
   const initialText = (qid) => st.answers.get(qid) ?? '';
-  const isAnswered = (qid) => (st.answers.get(qid) ?? '').trim().length > 0 || st.diagrams.has(qid);
+  const initialSelected = (qid) => st.selected.get(qid) ?? '';
+  const isAnswered = (qid) => {
+    const q = questionById.get(qid);
+    if (q && q.question_type === 'mcq') return !!st.selected.get(qid);
+    return (st.answers.get(qid) ?? '').trim().length > 0 || st.diagrams.has(qid);
+  };
   const endsWithWindow = Math.abs(st.deadlineMs - st.examEndMs) < 1000;
 
   /* ------------------------------------------------------------- shell html */
@@ -325,9 +340,21 @@ function mountRoom(root, ctx, session) {
               <span class="q-marks">${q.max_marks} mark${q.max_marks === 1 ? '' : 's'}</span>
             </header>
             <div class="q-text">${esc(q.question_text)}</div>
+            ${q.question_type === 'mcq' ? `
+            <div class="q-mcq" role="radiogroup" aria-label="Options for question ${q.position}">
+              ${(q.options || []).map((opt, j) => {
+    const letter = 'ABCDEF'[j];
+    return `
+                <label class="q-mcq-opt">
+                  <input type="radio" class="q-option-input" name="q-${q.id}" value="${letter}" data-qid="${q.id}" ${initialSelected(q.id) === letter ? 'checked' : ''}>
+                  <span class="q-opt-letter">${letter}</span>
+                  <span class="q-opt-text">${esc(opt)}</span>
+                </label>`;
+  }).join('')}
+            </div>` : ''}
             ${q.requires_diagram ? `
             <div class="q-diagram" data-diagram="${q.id}">
-              <div class="q-diagram-head">${icon('camera', 16)}<span><b>Diagram photo required</b> — draw your diagram on paper, then capture it with your device camera. It is attached to this answer alongside your typed text.</span></div>
+              <div class="q-diagram-head">${icon('camera', 16)}<span><b>Diagram photo required</b> — draw your diagram on paper, then capture it with your device camera. It is attached to this answer alongside your answer.</span></div>
               <div class="q-diagram-body">
                 <div class="q-diagram-thumb-wrap" id="diag-thumb-${q.id}"></div>
                 <div class="q-diagram-actions">
@@ -337,11 +364,16 @@ function mountRoom(root, ctx, session) {
               </div>
               <div class="q-diagram-status" id="diag-status-${q.id}"></div>
             </div>` : ''}
+            ${q.question_type === 'mcq' ? `
+            <footer class="q-card-foot">
+              <span class="q-words" id="words-${q.id}">${initialSelected(q.id) ? `Selected ${esc(initialSelected(q.id))}` : 'Select one option'}</span>
+              <span class="q-autosave-hint">Scored automatically</span>
+            </footer>` : `
             <textarea class="q-answer" id="ans-${q.id}" data-qid="${q.id}" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Write your answer here…" aria-label="Answer for question ${q.position}">${esc(initialText(q.id))}</textarea>
             <footer class="q-card-foot">
               <span class="q-words" id="words-${q.id}">${wordCount(initialText(q.id))} words</span>
               <span class="q-autosave-hint">Autosaves automatically</span>
-            </footer>
+            </footer>`}
           </article>`).join('')}
         <div class="exam-end card">
           <div>
@@ -386,6 +418,13 @@ function mountRoom(root, ctx, session) {
     }
   }
 
+  function updateSelectedLabel(qid) {
+    const q = questionById.get(qid);
+    if (!q || q.question_type !== 'mcq') return;
+    const el = $(`#words-${qid}`);
+    if (el) el.textContent = st.selected.get(qid) ? `Selected ${st.selected.get(qid)}` : 'Select one option';
+  }
+
   function updateRailFor(qid) {
     const btn = examRoot.querySelector(`.rail-btn[data-goto="${qid}"]`);
     if (!btn) return;
@@ -407,23 +446,36 @@ function mountRoom(root, ctx, session) {
   function lockInputs() {
     examRoot.classList.add('is-locked');
     examRoot.querySelectorAll('.q-answer').forEach((ta) => { ta.readOnly = true; });
+    examRoot.querySelectorAll('.q-option-input').forEach((r) => { r.disabled = true; });
     examRoot.querySelectorAll('[data-diagram-capture], [data-diagram-remove]').forEach((b) => { b.disabled = true; });
     setSubmitDisabled(true);
   }
 
   /* ----------------------------------------------------------- save / sync */
 
+  const currentValue = (id) => {
+    const q = questionById.get(id);
+    if (q && q.question_type === 'mcq') return st.selected.get(id) ?? '';
+    return st.answers.get(id) ?? '';
+  };
+
+  const answerPayloadFor = (id) => {
+    const q = questionById.get(id);
+    if (q && q.question_type === 'mcq') return { question_id: id, selected_option: st.selected.get(id) || null };
+    return { question_id: id, answer_text: st.answers.get(id) ?? '' };
+  };
+
   async function saveOnce() {
     if (!active() || st.dirty.size === 0) return true;
     const ids = [...st.dirty];
-    const sent = new Map(ids.map((id) => [id, st.answers.get(id) ?? '']));
+    const sent = new Map(ids.map((id) => [id, currentValue(id)]));
     setSaveState('saving');
     try {
       const res = await api('PUT', `/api/student/submissions/${submissionId}/answers`, {
-        answers: ids.map((id) => ({ question_id: id, answer_text: sent.get(id) })),
+        answers: ids.map((id) => answerPayloadFor(id)),
       }, { keepalive: true });
-      for (const [id, text] of sent) {
-        if ((st.answers.get(id) ?? '') === text) st.dirty.delete(id);
+      for (const [id, val] of sent) {
+        if (currentValue(id) === val) st.dirty.delete(id);
       }
       st.lastSavedAtIso = res.saved_at;
       if (active()) setSaveState(st.dirty.size ? 'unsaved' : 'saved');
@@ -468,7 +520,7 @@ function mountRoom(root, ctx, session) {
 
   function flushOnLeave() {
     if (!active() || st.dirty.size === 0) return;
-    const answers = [...st.dirty].map((id) => ({ question_id: id, answer_text: st.answers.get(id) ?? '' }));
+    const answers = [...st.dirty].map((id) => answerPayloadFor(id));
     try {
       fetch(`/api/student/submissions/${submissionId}/answers`, {
         method: 'PUT',
@@ -491,10 +543,8 @@ function mountRoom(root, ctx, session) {
       const sec = Math.ceil(remaining / 1000);
       timerEl.dataset.state = sec <= 60 ? 'danger' : (sec <= 300 ? 'warn' : 'ok');
     }
-    if (remaining <= 0 && active()) {
-      st.finalized = true;
-      lockInputs();
-      attemptFinalize();
+    if (remaining <= 0 && active() && !st.timeoutStarted) {
+      timeoutSubmit();
     }
   }
 
@@ -521,6 +571,20 @@ function mountRoom(root, ctx, session) {
   }
 
   let finalizing = false;
+
+  async function timeoutSubmit() {
+    if (st.timeoutStarted || st.submitted) return;
+    st.timeoutStarted = true;
+    lockInputs();
+    // Flush any last-second answer (essay text or a newly selected MCQ option)
+    // before the server-side auto-submit locks the attempt.
+    if (st.dirty.size > 0 && active()) {
+      try { await flushSave(); } catch { /* attemptFinalize retries submission */ }
+    }
+    if (st.submitted) return;
+    st.finalized = true;
+    attemptFinalize();
+  }
 
   async function attemptFinalize() {
     if (finalizing || st.submitted) return;
@@ -1014,6 +1078,18 @@ function mountRoom(root, ctx, session) {
     });
   });
 
+  examRoot.querySelectorAll('.q-option-input').forEach((radio) => {
+    radio.addEventListener('change', () => {
+      if (!active() || !radio.checked) return;
+      const qid = Number(radio.dataset.qid);
+      st.selected.set(qid, radio.value);
+      st.dirty.add(qid);
+      updateSelectedLabel(qid);
+      updateRailFor(qid);
+      setSaveState('unsaved');
+    });
+  });
+
   questions.filter((q) => q.requires_diagram).forEach((q) => renderDiagram(q.id));
 
   examRoot.addEventListener('click', (e) => {
@@ -1038,6 +1114,10 @@ function mountRoom(root, ctx, session) {
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
     const ta = card.querySelector('.q-answer');
     if (ta && active()) ta.focus({ preventScroll: true });
+    else {
+      const radio = card.querySelector('.q-option-input');
+      if (radio && active()) radio.focus({ preventScroll: true });
+    }
   });
 
   $('#submit-top').addEventListener('click', askSubmit);

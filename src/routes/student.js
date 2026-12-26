@@ -1,6 +1,7 @@
 import { requireRole } from '../auth.js';
 import {
-  buildSession, examQuestions, publicExam, publicSubmission, studentExamState, submissionViolations, VIOLATION_TYPES,
+  buildSession, examQuestions, finalizeSubmissionInTx, parseOptions, publicExam, publicSubmission,
+  round2, studentExamState, submissionViolations, VIOLATION_TYPES,
 } from '../exams.js';
 import { json } from '../http.js';
 import { bodyOf, HttpError, iso, toId, tx } from '../util.js';
@@ -8,13 +9,19 @@ import { bodyOf, HttpError, iso, toId, tx } from '../util.js';
 const MAX_ANSWER_CHARS = 50000;
 const ENDING_SOON_MS = 30 * 60 * 1000;
 
+/**
+ * Exam visibility: non-draft exams of the student's branch and year. When an
+ * exam lists individual students, only those students can see it.
+ */
 function scopeExam(db, user, examId) {
-  // A student sees every exam created for their own class (branch + year + section),
-  // whoever of the class's faculty members created it.
   const exam = db.prepare(`
-    SELECT * FROM exams
-    WHERE id = ? AND lower(branch) = lower(?) AND year = ? AND lower(section) = lower(?) AND status != 'draft'
-  `).get(examId, user.branch || '', Number(user.year), user.section || '');
+    SELECT e.* FROM exams e
+    WHERE e.id = ? AND e.created_by_admin_id = ? AND lower(e.branch) = lower(?) AND e.year = ? AND e.status != 'draft'
+      AND (
+        NOT EXISTS (SELECT 1 FROM exam_students es WHERE es.exam_id = e.id)
+        OR EXISTS (SELECT 1 FROM exam_students es WHERE es.exam_id = e.id AND es.student_id = ?)
+      )
+  `).get(examId, user.college_admin_id, user.branch || '', Number(user.year), user.id);
   if (!exam) throw new HttpError(404, 'NOT_FOUND', 'Exam not found.');
   return exam;
 }
@@ -43,9 +50,13 @@ export function registerStudentRoutes(router, { db, now }) {
              (SELECT COUNT(*) FROM exam_questions q WHERE q.exam_id = e.id) AS question_count,
              (SELECT COALESCE(SUM(q.max_marks), 0) FROM exam_questions q WHERE q.exam_id = e.id) AS total_marks
       FROM exams e
-      WHERE lower(e.branch) = lower(?) AND e.year = ? AND lower(e.section) = lower(?) AND e.status != 'draft'
+      WHERE e.created_by_admin_id = ? AND lower(e.branch) = lower(?) AND e.year = ? AND e.status != 'draft'
+        AND (
+          NOT EXISTS (SELECT 1 FROM exam_students es WHERE es.exam_id = e.id)
+          OR EXISTS (SELECT 1 FROM exam_students es WHERE es.exam_id = e.id AND es.student_id = ?)
+        )
       ORDER BY e.start_at DESC, e.id DESC
-    `).all(user.branch || '', Number(user.year), user.section || '');
+    `).all(user.college_admin_id, user.branch || '', Number(user.year), user.id);
 
     const subStmt = db.prepare('SELECT * FROM exam_submissions WHERE exam_id = ? AND student_id = ?');
     const scoreStmt = db.prepare(`
@@ -61,7 +72,11 @@ export function registerStudentRoutes(router, { db, now }) {
       let score = null;
       if (resultsAvailable) {
         const sc = scoreStmt.get(sub.id);
-        score = { obtained: Math.round((sc.obtained || 0) * 100) / 100, maximum: exam.total_marks, graded: sc.graded };
+        const obtained = round2(sc.obtained || 0);
+        score = {
+          obtained, maximum: round2(exam.total_marks), pass_mark: round2(exam.pass_mark),
+          passed: obtained >= Number(exam.pass_mark), graded: sc.graded,
+        };
       }
       return {
         id: exam.id,
@@ -74,9 +89,11 @@ export function registerStudentRoutes(router, { db, now }) {
         start_at: exam.start_at,
         end_at: exam.end_at,
         duration_minutes: exam.duration_minutes,
+        pass_mark: Number(exam.pass_mark) || 0,
         violation_threshold: exam.violation_threshold,
         question_count: exam.question_count,
         total_marks: exam.total_marks,
+        pass_mark: exam.pass_mark,
         status: exam.status,
         results_released: !!exam.results_released_at,
         state,
@@ -89,7 +106,7 @@ export function registerStudentRoutes(router, { db, now }) {
     return json(ctx.res, 200, {
       student: {
         id: user.id, name: user.name, email: user.email,
-        roll_number: user.roll_number, class_section: user.class_section,
+        roll_number: user.roll_number, username: user.roll_number, class_section: user.class_section,
         branch: user.branch || '', year: user.year, section: user.section || '',
       },
       exams,
@@ -114,28 +131,28 @@ export function registerStudentRoutes(router, { db, now }) {
       });
     }
 
-    let questionsForStudent = questions.map((q) => ({
-      id: q.id, position: q.position, question_text: q.question_text, max_marks: q.max_marks,
-      requires_diagram: !!q.requires_diagram,
+    const questionsForStudent = questions.map((q) => ({
+      id: q.id, position: q.position, question_text: q.question_text, question_type: q.question_type,
+      options: q.options, max_marks: q.max_marks, requires_diagram: !!q.requires_diagram,
     }));
     let answers = [];
     if (sub) {
       const rows = db.prepare(`
-        SELECT q.id AS question_id, COALESCE(a.answer_text, '') AS answer_text, a.marks_awarded, a.faculty_comment,
-               a.diagram_image, a.diagram_saved_at
+        SELECT q.id AS question_id, COALESCE(a.answer_text, '') AS answer_text, a.selected_option,
+               a.marks_awarded, a.faculty_comment, a.diagram_image, a.diagram_saved_at
         FROM exam_questions q
         LEFT JOIN submission_answers a ON a.question_id = q.id AND a.submission_id = ?
         WHERE q.exam_id = ? ORDER BY q.position, q.id
       `).all(sub.id, exam.id);
       if (exam.results_released_at) {
         answers = rows.map((r) => ({
-          question_id: r.question_id, answer_text: r.answer_text,
+          question_id: r.question_id, answer_text: r.answer_text, selected_option: r.selected_option || null,
           marks_awarded: r.marks_awarded, faculty_comment: r.faculty_comment,
           diagram_image: r.diagram_image || null, diagram_saved_at: r.diagram_saved_at || null,
         }));
       } else {
         answers = rows.map((r) => ({
-          question_id: r.question_id, answer_text: r.answer_text,
+          question_id: r.question_id, answer_text: r.answer_text, selected_option: r.selected_option || null,
           diagram_image: r.diagram_image || null, diagram_saved_at: r.diagram_saved_at || null,
         }));
       }
@@ -207,22 +224,43 @@ export function registerStudentRoutes(router, { db, now }) {
     if (!Array.isArray(list)) throw new HttpError(400, 'VALIDATION_ERROR', 'answers must be a list.');
     if (list.length > 200) throw new HttpError(400, 'VALIDATION_ERROR', 'Too many answers in one request.');
 
-    const qIds = new Set(db.prepare('SELECT id FROM exam_questions WHERE exam_id = ?').all(sub.exam_id).map((q) => q.id));
+    const qMap = new Map(db.prepare('SELECT id, question_type, options FROM exam_questions WHERE exam_id = ?').all(sub.exam_id)
+      .map((q) => [q.id, q]));
     const nowMs = now();
     const ts = iso(nowMs);
     const updates = list.map((item) => {
       const qid = Number(item && item.question_id);
-      if (!qIds.has(qid)) throw new HttpError(400, 'VALIDATION_ERROR', 'One of the answers refers to a question that is not part of this exam.');
+      const q = qMap.get(qid);
+      if (!q) throw new HttpError(400, 'VALIDATION_ERROR', 'One of the answers refers to a question that is not part of this exam.');
+      if (q.question_type === 'mcq') {
+        const raw = item && item.selected_option;
+        let selected = null;
+        if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+          if (typeof raw !== 'string') throw new HttpError(400, 'VALIDATION_ERROR', 'Selected option must be a letter such as A, B or C.');
+          const up = raw.trim().toUpperCase();
+          const count = parseOptions(q.options).length;
+          const letters = 'ABCDEF'.slice(0, count);
+          if (!/^[A-F]$/.test(up) || !letters.includes(up)) {
+            throw new HttpError(400, 'VALIDATION_ERROR', 'Selected option is not one of the choices for this question.');
+          }
+          selected = up;
+        }
+        return { qid, kind: 'mcq', selected };
+      }
       const text = item.answer_text;
       if (typeof text !== 'string') throw new HttpError(400, 'VALIDATION_ERROR', 'Answer text must be a string.');
       if (text.length > MAX_ANSWER_CHARS) throw new HttpError(400, 'VALIDATION_ERROR', `An answer is too long (${MAX_ANSWER_CHARS.toLocaleString('en-US')} characters max).`);
-      return { qid, text };
+      return { qid, kind: 'essay', text };
     });
 
     if (updates.length) {
       tx(db, () => {
-        const upd = db.prepare('UPDATE submission_answers SET answer_text = ?, updated_at = ? WHERE submission_id = ? AND question_id = ?');
-        for (const u of updates) upd.run(u.text, ts, sub.id, u.qid);
+        const updEssay = db.prepare('UPDATE submission_answers SET answer_text = ?, selected_option = NULL, updated_at = ? WHERE submission_id = ? AND question_id = ?');
+        const updMcq = db.prepare('UPDATE submission_answers SET selected_option = ?, updated_at = ? WHERE submission_id = ? AND question_id = ?');
+        for (const u of updates) {
+          if (u.kind === 'mcq') updMcq.run(u.selected, ts, sub.id, u.qid);
+          else updEssay.run(u.text, ts, sub.id, u.qid);
+        }
       });
     }
 
@@ -316,11 +354,9 @@ export function registerStudentRoutes(router, { db, now }) {
       db.prepare('UPDATE exam_submissions SET violation_count = violation_count + 1 WHERE id = ?').run(sub.id);
       fresh = db.prepare('SELECT * FROM exam_submissions WHERE id = ?').get(sub.id);
       if (fresh.violation_count >= threshold) {
-        db.prepare(`
-          UPDATE exam_submissions
-          SET status = 'auto_submitted', auto_submitted = 1, submitted_at = ?, auto_submit_reason = 'violation_threshold'
-          WHERE id = ? AND status = 'in_progress'
-        `).run(ts, sub.id);
+        finalizeSubmissionInTx(db, sub.id, {
+          status: 'auto_submitted', submittedAt: ts, autoSubmitted: true, reason: 'violation_threshold',
+        });
         fresh = db.prepare('SELECT * FROM exam_submissions WHERE id = ?').get(sub.id);
       }
     });
@@ -347,18 +383,14 @@ export function registerStudentRoutes(router, { db, now }) {
 
     if (body.reason === 'timeout' && nowMs >= deadlineMs - 2000) {
       // The client's server-synced timer ran out a moment before the server clock ticked past
-      // the deadline; treat it as an automatic time-limit submission.
-      db.prepare(`
-        UPDATE exam_submissions
-        SET status = 'auto_submitted', auto_submitted = 1, submitted_at = ?, auto_submit_reason = 'time_limit'
-        WHERE id = ? AND status = 'in_progress'
-      `).run(deadlineIso, sub.id);
+      // the deadline; treat it as an automatic time-limit submission and score objective answers.
+      tx(db, () => finalizeSubmissionInTx(db, sub.id, {
+        status: 'auto_submitted', submittedAt: deadlineIso, autoSubmitted: true, reason: 'time_limit',
+      }));
     } else {
-      db.prepare(`
-        UPDATE exam_submissions
-        SET status = 'submitted', auto_submitted = 0, submitted_at = ?, auto_submit_reason = NULL
-        WHERE id = ? AND status = 'in_progress'
-      `).run(iso(nowMs), sub.id);
+      tx(db, () => finalizeSubmissionInTx(db, sub.id, {
+        status: 'submitted', submittedAt: iso(nowMs), autoSubmitted: false, reason: null,
+      }));
     }
 
     const fresh = db.prepare('SELECT * FROM exam_submissions WHERE id = ?').get(sub.id);
@@ -377,15 +409,16 @@ export function registerStudentRoutes(router, { db, now }) {
     }
 
     const rows = db.prepare(`
-      SELECT q.id AS question_id, q.position, q.question_text, q.max_marks, q.requires_diagram,
-             COALESCE(a.answer_text, '') AS answer_text, a.marks_awarded, a.faculty_comment,
+      SELECT q.id AS question_id, q.position, q.question_text, q.question_type, q.options, q.correct_answer,
+             q.max_marks, q.requires_diagram,
+             COALESCE(a.answer_text, '') AS answer_text, a.selected_option, a.marks_awarded, a.faculty_comment,
              a.diagram_image, a.diagram_saved_at
       FROM exam_questions q
       LEFT JOIN submission_answers a ON a.question_id = q.id AND a.submission_id = ?
       WHERE q.exam_id = ? ORDER BY q.position, q.id
     `).all(sub.id, exam.id);
 
-    const totalMax = rows.reduce((n, r) => n + r.max_marks, 0);
+    const totalMax = round2(rows.reduce((n, r) => n + r.max_marks, 0));
     const obtained = rows.reduce((n, r) => n + (r.marks_awarded || 0), 0);
 
     return json(ctx.res, 200, {
@@ -394,17 +427,24 @@ export function registerStudentRoutes(router, { db, now }) {
         branch: exam.branch || '', year: exam.year, section: exam.section || '',
         class_section: exam.class_section,
         start_at: exam.start_at, end_at: exam.end_at, duration_minutes: exam.duration_minutes,
+        pass_mark: Number(exam.pass_mark) || 0,
       },
       released_at: exam.results_released_at,
       submission: publicSubmission(sub),
       questions: rows.map((r) => ({
-        question_id: r.question_id, position: r.position, question_text: r.question_text, max_marks: r.max_marks,
-        requires_diagram: !!r.requires_diagram,
-        answer_text: r.answer_text, marks_awarded: r.marks_awarded, faculty_comment: r.faculty_comment,
+        question_id: r.question_id, position: r.position, question_text: r.question_text,
+        question_type: r.question_type === 'mcq' ? 'mcq' : 'essay',
+        options: r.question_type === 'mcq' ? parseOptions(r.options) : [],
+        correct_answer: r.question_type === 'mcq' ? (r.correct_answer || null) : null,
+        max_marks: r.max_marks, requires_diagram: !!r.requires_diagram,
+        answer_text: r.answer_text, selected_option: r.selected_option || null,
+        marks_awarded: r.marks_awarded, faculty_comment: r.faculty_comment,
         diagram_image: r.diagram_image || null, diagram_saved_at: r.diagram_saved_at || null,
       })),
-      total_obtained: Math.round(obtained * 100) / 100,
+      total_obtained: round2(obtained),
       total_max: totalMax,
+      pass_mark: round2(exam.pass_mark),
+      passed: round2(obtained) >= Number(exam.pass_mark),
       server_now: ctx.now,
     });
   });
@@ -419,10 +459,14 @@ export function registerStudentRoutes(router, { db, now }) {
     const user = ctx.user;
     const nowMs = ctx.now;
     const exams = db.prepare(`
-      SELECT id, title, start_at, end_at FROM exams
-      WHERE lower(branch) = lower(?) AND year = ? AND lower(section) = lower(?) AND status = 'live'
-      ORDER BY start_at, id
-    `).all(user.branch || '', Number(user.year), user.section || '');
+      SELECT e.id, e.title, e.start_at, e.end_at FROM exams e
+      WHERE e.created_by_admin_id = ? AND lower(e.branch) = lower(?) AND e.year = ? AND e.status = 'live'
+        AND (
+          NOT EXISTS (SELECT 1 FROM exam_students es WHERE es.exam_id = e.id)
+          OR EXISTS (SELECT 1 FROM exam_students es WHERE es.exam_id = e.id AND es.student_id = ?)
+        )
+      ORDER BY e.start_at, e.id
+    `).all(user.college_admin_id, user.branch || '', Number(user.year), user.id);
 
     const seen = new Set(
       db.prepare('SELECT exam_id, type FROM student_notifications WHERE student_id = ?').all(user.id)

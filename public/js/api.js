@@ -66,3 +66,44 @@ export async function api(method, path, body, opts = {}) {
   }
   return data;
 }
+
+/**
+ * Download a server-generated file (for example an Excel template, credentials
+ * sheet or results report). Uses the same cookies and returns a Blob; the caller
+ * can save it through a temporary link.
+ */
+export async function apiDownload(method, path, body, fallbackName = 'download') {
+  const headers = {};
+  let payload;
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    payload = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(path, { method, headers, body: payload, credentials: 'same-origin' });
+  } catch {
+    throw new ApiError(0, 'NETWORK_ERROR', 'Cannot reach the server. Check your connection and try again.', {});
+  }
+  if (!res.ok) {
+    let data = {};
+    try { data = await res.json(); } catch { data = {}; }
+    throw new ApiError(res.status, data.error || 'ERROR', data.message || 'Could not download the file.', data);
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get('Content-Disposition') || '';
+  const m = /filename="?([^"]+)"?/i.exec(disp);
+  const name = (m && m[1]) || fallbackName;
+  saveBlob(blob, name);
+  return { blob, filename: name };
+}
+
+export function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1000);
+}

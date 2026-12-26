@@ -3,23 +3,27 @@ import { resetAssistant, syncAssistant } from './assistant.js';
 import { homePath, navigate, setUser, state } from './core.js';
 import { startExamAlerts, stopExamAlerts } from './notifications.js';
 import { esc, footerCredit, icon, toast } from './ui.js';
-import { adminDashboardView, adminOversightView } from './views/admin.js';
+import { adminDashboardView, adminOversightView, adminStudentsView } from './views/admin.js';
 import { examFormView } from './views/examForm.js';
 import { examRoomView } from './views/examRoom.js';
 import { facultyExamView } from './views/facultyExam.js';
-import { facultyClassesView, facultyExamsView, facultyStudentsView } from './views/faculty.js';
+import { facultyExamsView, facultyStudentsView } from './views/faculty.js';
 import { gradingView } from './views/grading.js';
-import { landingView, loginView } from './views/landing.js';
+import { adminRegisterView, landingView, loginView } from './views/landing.js';
+import { adminReportsView, facultyReportsView } from './views/reports.js';
 import { studentDashboardView, studentResultView } from './views/student.js';
 
 const routes = [
   { re: /^\/$/, keys: [], view: landingView, public: true },
   { re: /^\/(admin|faculty|student)\/login$/, keys: ['role'], view: (root, ctx) => loginView(root, ctx, ctx.params.role), public: true },
+  { re: /^\/admin\/register$/, keys: [], view: adminRegisterView, public: true },
   { re: /^\/admin$/, keys: [], role: 'admin', view: adminDashboardView },
+  { re: /^\/admin\/students$/, keys: [], role: 'admin', view: adminStudentsView },
+  { re: /^\/admin\/reports$/, keys: [], role: 'admin', view: adminReportsView },
   { re: /^\/admin\/oversight$/, keys: [], role: 'admin', view: adminOversightView },
   { re: /^\/faculty$/, keys: [], role: 'faculty', view: facultyExamsView },
-  { re: /^\/faculty\/classes$/, keys: [], role: 'faculty', view: facultyClassesView },
   { re: /^\/faculty\/students$/, keys: [], role: 'faculty', view: facultyStudentsView },
+  { re: /^\/faculty\/reports$/, keys: [], role: 'faculty', view: facultyReportsView },
   { re: /^\/faculty\/exams\/new$/, keys: [], role: 'faculty', view: examFormView },
   { re: /^\/faculty\/exams\/(\d+)\/edit$/, keys: ['id'], role: 'faculty', view: examFormView },
   { re: /^\/faculty\/exams\/(\d+)$/, keys: ['id'], role: 'faculty', view: facultyExamView },

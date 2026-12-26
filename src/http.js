@@ -1,5 +1,17 @@
 import { HttpError } from './util.js';
 
+export function sendBuffer(res, status, buffer, contentType, filename) {
+  if (res.writableEnded) return;
+  const safe = String(filename || 'download').replace(/[^A-Za-z0-9._-]+/g, '-');
+  res.writeHead(status, {
+    'Content-Type': contentType,
+    'Content-Length': buffer.length,
+    'Content-Disposition': `attachment; filename="${safe}"`,
+    'Cache-Control': 'no-store',
+  });
+  res.end(buffer);
+}
+
 export function json(res, status, data, headers = {}) {
   if (res.writableEnded) return;
   const body = JSON.stringify(data);

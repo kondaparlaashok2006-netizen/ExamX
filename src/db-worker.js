@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // Tables without an `id` column: INSERTs into these do not get RETURNING id.
-const NO_ID_TABLES = new Set(['sessions']);
+const NO_ID_TABLES = new Set(['sessions', 'exam_students']);
 const INSERT_RE = /^\s*INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)/i;
 
 /** Convert `?` placeholders into PostgreSQL `$1, $2 …` (skipping quoted text). */

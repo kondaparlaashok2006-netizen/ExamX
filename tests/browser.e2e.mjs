@@ -18,14 +18,18 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SHOTS = path.join(__dirname, 'screenshots');
+const SHOTS = process.env.EXAMX_E2E_SHOTS || path.join(__dirname, 'screenshots');
 fs.mkdirSync(SHOTS, { recursive: true });
 fs.rmSync(path.join(SHOTS, 'FAILURE.png'), { force: true });
 
 const ADMIN_USERNAME = 'admin';
 const ADMIN_PASS = 'Admin@12345';
+const COLLEGE_ADMIN_USERNAME = 'college.admin';
+const COLLEGE_ADMIN_PASS = 'College-Admin!26';
 const RAVI_PASS = 'RaviPass!23';
+let sitaPassword = 'SitaPass!23';
 const FAC_EMAIL = 'ada.rao@college.edu';
+const FAC_USERNAME = 'ada.rao';
 const FAC_PASS = 'Faculty@123';
 
 function localInput(date) {
@@ -43,9 +47,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'examx-e2e-'));
-  const app = createApp({ dbPath: path.join(tmpDir, 'pgdata'), quiet: true });
-  const addr = await app.listen(0);
-  const base = `http://127.0.0.1:${addr.port}`;
+  const dataDir = path.join(tmpDir, 'pgdata');
+  let app = createApp({ dbPath: dataDir, quiet: true });
+  let addr = await app.listen(0);
+  let base = `http://127.0.0.1:${addr.port}`;
   console.log(`ExamX e2e server: ${base}`);
 
   const browser = await chromium.launch({
@@ -143,7 +148,7 @@ async function main() {
     step('Admin login screen shows the fixed username; first sign-in asks to confirm the chosen password');
     await page.goto(`${base}/admin/login`);
     await page.waitForSelector('#login-form');
-    assert.equal(await page.getAttribute('#login-email', 'placeholder'), 'admin');
+    assert.equal(await page.getAttribute('#login-email', 'placeholder'), 'Your username');
     assert.equal((await page.textContent('label[for="login-email"]')).trim(), 'Username');
     assert.equal(await footerText(), FOOTER);
     await shot('02-login-admin');
@@ -167,20 +172,36 @@ async function main() {
     assert.equal(await footerText(), FOOTER);
     await shot('03-admin-empty');
 
-    step('Admin creates a faculty account — no password is set; the first sign-in will choose it');
+    step('Admin creates a separate college administrator in the browser');
+    await logout();
+    await page.goto(`${base}/admin/register`);
+    await page.waitForSelector('#register-form');
+    await page.fill('#reg-college', 'College');
+    await page.fill('#reg-name', 'College Administrator');
+    await page.fill('#reg-username', COLLEGE_ADMIN_USERNAME);
+    await page.fill('#reg-pw', COLLEGE_ADMIN_PASS);
+    await page.fill('#reg-confirm', COLLEGE_ADMIN_PASS);
+    await page.click('#reg-submit');
+    await page.waitForURL(/\/admin$/);
+    assert.match(await page.textContent('.side-user-sub'), /@college\.admin · College/);
+
+    step('Admin creates a faculty account with branch, username and password');
     await page.click('#new-faculty');
     await page.waitForSelector('#faculty-form');
-    assert.equal(await page.locator('#nf-password').count(), 0, 'admin does not set a faculty password');
-    await page.fill('#nf-name', 'Dr. Ada Rao');
-    await page.fill('#nf-email', FAC_EMAIL);
-    assert.equal(await page.locator('#nf-branch').count(), 1, 'the branch-less bootstrap admin must choose a branch for faculty');
-    assert.equal(await page.inputValue('#nf-branch'), '');
-    await page.fill('#nf-branch', 'CSE');
-    await page.click('.modal-actions [data-x="create"]');
-    await page.waitForSelector('.cred-box');
-    assert.equal((await page.locator('.cred-box .cred-value').first().textContent()).trim(), FAC_EMAIL);
-    assert.equal(await page.locator('.cred-password').count(), 0, 'no password is ever shown');
-    assert.match(await page.textContent('.modal'), /first time this faculty member signs in/i);
+    await page.fill('#fac-name', 'Dr. Ada Rao');
+    await page.fill('#fac-email', FAC_EMAIL);
+    await page.fill('#fac-username', FAC_USERNAME);
+    await page.fill('#fac-password', FAC_PASS);
+    await page.selectOption('#fac-branch', 'CSE');
+    assert.equal(await page.inputValue('#fac-name'), 'Dr. Ada Rao');
+    assert.equal(await page.inputValue('#fac-email'), FAC_EMAIL);
+    assert.equal(await page.inputValue('#fac-username'), FAC_USERNAME);
+    await page.click('.modal-actions [data-x="save"]');
+    await page.waitForFunction(() => document.querySelector('.cred-box') || document.querySelector('.modal-error:not([hidden])'));
+    assert.equal(await page.locator('.cred-box').count(), 1, `faculty creation error: ${await page.locator('.modal-error').textContent().catch(() => '')}`);
+    assert.equal((await page.locator('.cred-box .cred-value').nth(0).textContent()).trim(), FAC_USERNAME);
+    assert.equal((await page.locator('.cred-box .cred-value').nth(1).textContent()).trim(), FAC_EMAIL);
+    assert.equal((await page.locator('.cred-box .cred-value').nth(2).textContent()).trim(), FAC_PASS);
     await shot('04-admin-credentials');
     await page.click('.modal-actions [data-x="done"]');
     await page.waitForSelector('#faculty-table tbody tr');
@@ -188,30 +209,30 @@ async function main() {
     assert.match(await page.textContent('#faculty-table'), /Dr\. Ada Rao/);
     await shot('05-admin-faculty');
 
-    step('Admin oversight shows faculty classes and exams (empty state first)');
+    step('Admin oversight shows faculty and the empty test state');
     await page.click('.nav-item[href="/admin/oversight"]');
     await page.waitForSelector('.oversight-card');
-    assert.match(await page.textContent('.oversight-card'), /No classes yet/);
+    assert.match(await page.textContent('.oversight-card'), /No tests created yet/);
     await page.click('.nav-item[href="/admin"]');
     await page.waitForSelector('#new-faculty');
 
     await logout();
 
     /* ---------------------------------------------------------------- faculty */
-    step('Faculty cannot sign in on the student screen; first faculty sign-in sets the faculty password');
+    step('Faculty cannot sign in on the student screen; username and email both work for faculty');
     await page.goto(`${base}/student/login`);
     await page.waitForSelector('#login-form');
     await page.fill('#login-email', FAC_EMAIL);
     await page.fill('#login-password', FAC_PASS);
     await page.click('#login-submit');
     await page.waitForSelector('#login-error:not([hidden])');
-    assert.match(await page.textContent('#login-error'), /Incorrect email or password/i);
+    assert.match(await page.textContent('#login-error'), /Incorrect roll number\/email or password/i);
 
-    await login('faculty', FAC_EMAIL, FAC_PASS, { first: true });
+    await login('faculty', FAC_USERNAME, FAC_PASS);
     await page.waitForURL(/\/faculty$/);
     await page.waitForSelector('.page-title');
-    assert.equal((await page.textContent('.page-title')).trim(), 'Exams');
-    assert.match(await page.textContent('.main'), /No exams yet/);
+    assert.equal((await page.textContent('.page-title')).trim(), 'Tests');
+    assert.match(await page.textContent('.main'), /No tests yet/);
     assert.equal(await footerText(), FOOTER);
     assert.ok(await page.locator('#assistant-fab').isVisible(), 'faculty have the assistant widget');
     await shot('06-faculty-empty');
@@ -222,121 +243,86 @@ async function main() {
     await shot('06b-faculty-assistant');
     await page.click('#assistant-close');
 
-    step('Faculty lists the subjects and year/section they teach on the Classes page');
-    await page.click('.nav-item[href="/faculty/classes"]');
-    await page.waitForSelector('#class-form');
-    assert.match(await page.textContent('.main'), /No classes yet/);
-    await page.fill('#cl-subject', 'Computer Science');
-    await page.selectOption('#cl-year', '2');
-    await page.fill('#cl-section', 'A');
-    await page.click('#add-class');
-    await page.waitForSelector('#classes-list tbody tr');
-    assert.match(await page.textContent('#classes-list'), /Computer Science/);
-    assert.match(await page.textContent('#classes-list'), /2nd Year/);
-    // The same class cannot be added twice.
-    await page.fill('#cl-subject', 'Computer Science');
-    await page.selectOption('#cl-year', '2');
-    await page.fill('#cl-section', 'A');
-    await page.click('#add-class');
-    await page.waitForSelector('#class-error:not([hidden])');
-    assert.match(await page.textContent('#class-error'), /already/i);
-    // A second subject for the same year/section (used by Exam B later).
-    await page.fill('#cl-subject', 'Computer Networks');
-    await page.selectOption('#cl-year', '2');
-    await page.fill('#cl-section', 'A');
-    await page.click('#add-class');
-    await page.waitForFunction(() => document.querySelectorAll('#classes-list tbody tr').length === 2);
-    await shot('06c-faculty-classes');
-
-    step('Faculty adds two students and sets each password; email auto-derives from roll number');
+    step('Faculty adds branch students without teaching assignments');
     await page.click('.nav-item[href="/faculty/students"]');
-    await page.waitForSelector('#add-student');
-    await page.click('#add-student');
-    await page.waitForSelector('#student-form');
+    await page.waitForSelector('#empty-add-student');
+    await page.click('#empty-add-student');
+    await page.waitForSelector('#add-student-form');
     assert.equal(await page.locator('#as-password').count(), 1, 'faculty sets the student password');
     assert.equal(await page.getAttribute('#as-password', 'type'), 'password');
+    await page.selectOption('#as-year', '2');
     await page.fill('#as-name', 'Ravi Kumar');
     await page.fill('#as-roll', '21X1A0501');
-    assert.equal(await page.inputValue('#as-email'), '21x1a0501@college.edu', 'email should auto-fill from roll number');
-    assert.equal(await page.inputValue('#as-class'), '2|A', 'students join a year/section the faculty teaches');
+    await page.fill('#as-email', '21x1a0501@college.edu');
     await page.fill('#as-password', RAVI_PASS);
     await shot('07-add-student-modal');
     await page.click('.modal-actions [data-x="create"]');
-    await page.waitForSelector('.cred-box');
-    const raviEmail = (await page.locator('.cred-box .cred-value').nth(0).textContent()).trim();
+    await page.waitForSelector('.credentials-table tbody tr');
+    const raviEmail = (await page.locator('.credentials-table tbody tr td').nth(4).textContent()).trim();
     assert.equal(raviEmail, '21x1a0501@college.edu');
-    assert.equal(await page.locator('.cred-password').count(), 0, 'no password is ever shown');
-    assert.match(await page.textContent('.modal'), /password you set/i);
+    assert.equal((await page.locator('.credentials-table tbody tr .pw-code').textContent()).trim(), RAVI_PASS);
+    assert.match(await page.textContent('.modal'), /Passwords are shown only now/i);
     await shot('08-student-credentials');
     await page.click('.modal-actions [data-x="done"]');
 
-    await page.waitForSelector('#add-student');
-    await page.click('#add-student');
-    await page.waitForSelector('#student-form');
+    await page.waitForSelector('#new-student');
+    await page.click('#new-student');
+    await page.waitForSelector('#add-student-form');
+    await page.selectOption('#as-year', '2');
     await page.fill('#as-name', 'Sita Reddy');
     await page.fill('#as-roll', '21X1A0502');
-    await page.fill('#as-password', 'SitaPass!23');
+    await page.fill('#as-email', '21x1a0502@college.edu');
+    await page.fill('#as-password', sitaPassword);
     await page.click('.modal-actions [data-x="create"]');
-    await page.waitForSelector('.cred-box');
-    assert.equal((await page.locator('.cred-box .cred-value').nth(0).textContent()).trim(), '21x1a0502@college.edu');
+    await page.waitForSelector('.credentials-table tbody tr');
+    assert.equal((await page.locator('.credentials-table tbody tr td').nth(4).textContent()).trim(), '21x1a0502@college.edu');
     await page.click('.modal-actions [data-x="done"]');
     await page.waitForSelector('#students-table tbody tr');
     assert.equal(await page.locator('#students-table tbody tr').count(), 2);
-    assert.equal(await page.locator('[data-st-pw]').count(), 2, 'each student row has a Password control');
+    assert.equal(await page.locator('[data-st-reset]').count(), 2, 'each student row has a password reset control');
     await shot('09-faculty-students');
 
-    step('Faculty changes a student password, then sets it back — the interim password stops working');
-    await page.locator('#students-table tbody tr:has-text("Sita Reddy") [data-st-pw]').click();
-    await page.waitForSelector('#student-pw-form');
-    await page.fill('#sp-password', 'short');
-    await page.click('.modal-actions [data-x="save"]');
-    await page.waitForSelector('.modal .modal-error:not([hidden])');
-    assert.match(await page.textContent('.modal .modal-error'), /at least 8 characters/i);
-    await page.fill('#sp-password', 'SitaTemp!99');
-    await shot('09b-student-password-modal');
-    await page.click('.modal-actions [data-x="save"]');
-    await page.waitForFunction(() => /Password changed/.test(document.querySelector('.toast-stack')?.textContent || ''));
-    // Check the passwords from the test process (a separate request, not the browser's session).
+    step('Faculty resets a student password; the old password stops working');
+    await page.locator('#students-table tbody tr:has-text("Sita Reddy") [data-st-reset]').click();
+    await confirmOk();
+    await page.waitForSelector('.credentials-table tbody tr');
+    sitaPassword = (await page.locator('.credentials-table tbody tr .pw-code').textContent()).trim();
+    assert.notEqual(sitaPassword, 'SitaPass!23');
     const attempt = async (pw) => (await fetch(`${base}/api/auth/student/login`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: '21x1a0502@college.edu', password: pw }),
     })).status;
     assert.equal(await attempt('SitaPass!23'), 401, 'the old password stopped working');
-    assert.equal(await attempt('SitaTemp!99'), 200, 'the new password works');
-    // Set it back so the rest of the story signs in with the original password.
-    await page.locator('#students-table tbody tr:has-text("Sita Reddy") [data-st-pw]').click();
-    await page.waitForSelector('#student-pw-form');
-    await page.fill('#sp-password', 'SitaPass!23');
-    await page.click('.modal-actions [data-x="save"]');
+    assert.equal(await attempt(sitaPassword), 200, 'the new password works');
+    await page.click('.modal-actions [data-x="done"]');
     await page.waitForFunction(() => !document.querySelector('.modal-backdrop'));
 
-    step('Faculty picks up their subjects and classes in the exam form');
+    step('Faculty chooses a subject and year in the exam form');
     await page.click('.nav-item[href="/faculty"]');
     await page.waitForSelector('.page-title');
     await page.locator('a[href="/faculty/exams/new"]').first().click();
     await page.waitForSelector('#exam-form');
-    const subjectOptions = await page.locator('#f-subject option').allTextContents();
-    assert.deepEqual(subjectOptions.sort(), ['Computer Networks', 'Computer Science']);
-    assert.equal(await page.inputValue('#f-class'), '2|A');
-    await page.selectOption('#f-subject', 'Computer Science');
-    assert.equal(await page.inputValue('#f-class'), '2|A');
+    await page.fill('#f-subject', 'Computer Science');
+    await page.selectOption('#f-year', '2');
 
     step('Faculty creates Exam A (draft -> edit -> publish)');
     const now = new Date();
     const startA = new Date(now.getTime() - 5 * 60000);
     const endA = new Date(now.getTime() + 3 * 3600000);
     await page.fill('#f-title', 'Midterm Essay — Databases');
-    await page.selectOption('#f-subject', 'Computer Science');
-    await page.selectOption('#f-class', '2|A');
+    await page.fill('#f-subject', 'Computer Science');
+    await page.selectOption('#f-year', '2');
     await page.fill('#f-start', localInput(startA));
     await page.fill('#f-end', localInput(endA));
     await page.fill('#f-duration', '30');
     await page.fill('#f-threshold', '3');
+    await page.selectOption('.q-edit[data-q="0"] .q-type', 'essay');
     await page.fill('.q-edit[data-q="0"] .q-text', 'Explain the CAP theorem with a real-world example.');
     await page.fill('.q-edit[data-q="0"] .q-marks', '10');
     await page.check('.q-edit[data-q="0"] .q-diagram');
     await page.fill('.q-edit[data-q="0"] .q-model', 'The CAP theorem states that a distributed data store can guarantee only two of consistency, availability and partition tolerance during a network partition. DynamoDB favours availability during partitions.');
     await page.click('#add-question');
+    await page.selectOption('.q-edit[data-q="1"] .q-type', 'essay');
     await page.fill('.q-edit[data-q="1"] .q-text', 'Compare SQL and NoSQL databases and argue for one for a banking ledger.');
     await page.fill('.q-edit[data-q="1"] .q-marks', '15');
     assert.match(await page.textContent('#total-marks-chip'), /25 marks/);
@@ -376,16 +362,18 @@ async function main() {
     await page.goto(`${base}/faculty/exams/new`);
     await page.waitForSelector('#exam-form');
     await page.fill('#f-title', 'Short Essay — Networks');
-    await page.selectOption('#f-subject', 'Computer Networks');
-    await page.selectOption('#f-class', '2|A');
+    await page.fill('#f-subject', 'Computer Networks');
+    await page.selectOption('#f-year', '2');
     await page.fill('#f-start', localInput(startA));
     await page.fill('#f-end', localInput(endA));
     await page.fill('#f-duration', '30');
     await page.fill('#f-threshold', '3');
+    await page.selectOption('.q-edit[data-q="0"] .q-type', 'essay');
     await page.fill('.q-edit[data-q="0"] .q-text', 'Describe how TCP congestion control works.');
     await page.fill('.q-edit[data-q="0"] .q-marks', '10');
     await page.fill('.q-edit[data-q="0"] .q-model', 'TCP uses slow start, congestion avoidance, fast retransmit and fast recovery to probe available bandwidth and avoid congestion.');
     await page.click('#add-question');
+    await page.selectOption('.q-edit[data-q="1"] .q-type', 'essay');
     await page.fill('.q-edit[data-q="1"] .q-text', 'What is the difference between IPv4 and IPv6?');
     await page.fill('.q-edit[data-q="1"] .q-marks', '10');
     await page.click('#btn-publish');
@@ -546,7 +534,7 @@ async function main() {
 
     /* ---------------------------------------------------------------- student B: Sita */
     step('Student Sita signs in with the password her faculty set, starts Exam B, writes both answers, and submits manually');
-    await login('student', '21x1a0502@college.edu', 'SitaPass!23');
+    await login('student', '21x1a0502@college.edu', sitaPassword);
     await page.waitForURL(/\/student$/);
     await page.waitForSelector(`a[href="/student/exam/${examBId}"]`);
     await page.click(`a[href="/student/exam/${examBId}"]`);
@@ -714,40 +702,45 @@ async function main() {
     await confirmOk();
     await page.waitForSelector('.release-done');
 
-    step('Admin signs in again: a wrong password is refused and the saved password is required');
+    step('College administrator signs in again: a wrong password is refused and the saved password is required');
     await logout();
     await page.goto(`${base}/admin/login`);
     await page.waitForSelector('#login-form');
-    await page.fill('#login-email', ADMIN_USERNAME);
+    await page.fill('#login-email', COLLEGE_ADMIN_USERNAME);
     await page.fill('#login-password', 'wrong-password');
     await page.click('#login-submit');
     await page.waitForSelector('#login-error:not([hidden])');
     assert.match(await page.textContent('#login-error'), /Incorrect username or password/i);
     assert.equal(await page.locator('#confirm-field').isHidden(), true, 'a set password never reopens first sign-in');
-    await page.fill('#login-password', ADMIN_PASS);
+    await page.fill('#login-password', COLLEGE_ADMIN_PASS);
     await page.click('#login-submit');
     await page.waitForURL(/\/admin$/);
     await page.waitForSelector('.nav-item[href="/admin/oversight"]');
 
-    step('Admin oversight now lists classes and exams read-only');
+    step('College administrator oversight lists branch tests read-only');
     await page.click('.nav-item[href="/admin/oversight"]');
     await page.waitForSelector('.oversight-card');
     const oversight = await page.textContent('.oversight-list');
-    assert.match(oversight, /CSE · 2nd Year · A/);
+    assert.match(oversight, /CSE · 2nd Year/);
     assert.match(oversight, /Midterm Essay — Databases/);
     assert.match(oversight, /Released/);
     assert.ok(!oversight.includes('Ravi Kumar'), 'oversight must not reveal student names');
     await shot('28-admin-oversight');
     await logout();
 
-    step('A second administrator owns a separate college: empty dashboard, none of admin’s faculty');
-    app.db.prepare('INSERT INTO admins (username, name, email, college, password_hash, created_at, branch) VALUES (?, ?, NULL, ?, NULL, ?, ?)')
-      .run('admin2', 'Greenwood Administrator', 'Greenwood College', new Date().toISOString(), 'IT');
-    await login('admin', 'admin2', 'Admin2Pass!26', { first: true });
+    step('A second administrator registers a separate college in the browser');
+    await page.goto(`${base}/admin/register`);
+    await page.waitForSelector('#register-form');
+    await page.fill('#reg-college', 'Greenwood College');
+    await page.fill('#reg-name', 'Greenwood Administrator');
+    await page.fill('#reg-username', 'admin2');
+    await page.fill('#reg-pw', 'Admin2Pass!26');
+    await page.fill('#reg-confirm', 'Admin2Pass!26');
+    await page.click('#reg-submit');
     await page.waitForURL(/\/admin$/);
     await page.waitForSelector('#new-faculty');
-    assert.match(await page.textContent('.page-head'), /Administration · IT branch · Greenwood College/);
-    assert.match(await page.textContent('.side-user-sub'), /@admin2 · IT branch · Greenwood College/);
+    assert.match(await page.textContent('.page-head'), /Administration · Greenwood College/);
+    assert.match(await page.textContent('.side-user-sub'), /@admin2 · Greenwood College/);
     assert.match(await page.textContent('#faculty-table'), /No faculty accounts yet/);
     await shot('28b-admin2-separate-college');
     await logout();
@@ -775,7 +768,7 @@ async function main() {
     await logout();
 
     step('Sita sees results for Exam B (published comments) and no result for the unattempted Exam A');
-    await login('student', '21x1a0502@college.edu', 'SitaPass!23');
+    await login('student', '21x1a0502@college.edu', sitaPassword);
     await page.waitForURL(/\/student$/);
     await page.waitForSelector(`a[href="/student/results/${examBId}"]`);
     const cardNotAttempted = await page.textContent(`.exam-card:has-text("Midterm Essay — Databases")`);
@@ -791,6 +784,30 @@ async function main() {
     await page.waitForURL(/\/student$/);
     await page.goto(`${base}/admin/oversight`);
     await page.waitForURL(/\/student$/);
+
+    step('Restart the persistent app and sign in again as admin, faculty and student');
+    await context.clearCookies();
+    await app.close();
+    app = createApp({ dbPath: dataDir, quiet: true });
+    addr = await app.listen(0);
+    base = `http://127.0.0.1:${addr.port}`;
+
+    await login('admin', COLLEGE_ADMIN_USERNAME, COLLEGE_ADMIN_PASS);
+    await page.waitForURL(/\/admin$/);
+    assert.equal((await page.textContent('.page-title')).trim(), 'Faculty accounts');
+    assert.match(await page.textContent('#faculty-table'), /Dr\. Ada Rao/);
+    await logout();
+
+    await login('faculty', FAC_USERNAME, FAC_PASS);
+    await page.waitForURL(/\/faculty$/);
+    assert.match(await page.textContent('.main'), /Midterm Essay|Midterm/);
+    await logout();
+
+    await login('student', '21x1a0501', RAVI_PASS);
+    await page.waitForURL(/\/student$/);
+    await page.waitForSelector(`a[href="/student/results/${examAId}"]`);
+    assert.match(await page.textContent('.main'), /Midterm/);
+    await logout();
 
     /* ------------------------------------------ fresh deployment: first sign-in */
     step('Fresh deployment: fixed username admin with no password — first sign-in sets it once, then it is required');
@@ -854,7 +871,7 @@ async function main() {
     step('No unexpected browser console errors were logged');
     assert.deepEqual(consoleErrors, [], `Browser errors:\n${consoleErrors.join('\n')}`);
 
-    console.log('\nAll browser E2E steps passed. Screenshots in tests/screenshots/');
+    console.log(`\nAll browser E2E steps passed. Screenshots: ${SHOTS}`);
   } catch (err) {
     try { await page.screenshot({ path: path.join(SHOTS, 'FAILURE.png'), fullPage: true }); } catch { /* ignore */ }
     console.error('\nE2E FAILED:', err && err.stack ? err.stack : err);

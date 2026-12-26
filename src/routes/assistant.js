@@ -55,6 +55,9 @@ export function registerAssistantRoutes(router, { db, now }) {
     if (!Number.isInteger(qid) || qid <= 0) throw new HttpError(404, 'NOT_FOUND', 'Question not found.');
     const q = db.prepare('SELECT * FROM exam_questions WHERE id = ? AND exam_id = ?').get(qid, exam.id);
     if (!q) throw new HttpError(404, 'NOT_FOUND', 'Question not found.');
+    if (q.question_type === 'mcq') {
+      throw new HttpError(400, 'OBJECTIVE_AUTO_GRADED', 'Multiple-choice questions are auto-graded against their saved correct answer, so the grading assistant is only needed for essay questions.');
+    }
     return { exam, q };
   }
 
@@ -70,7 +73,7 @@ export function registerAssistantRoutes(router, { db, now }) {
              (SELECT COUNT(*) FROM submission_answers a JOIN exam_submissions s ON s.id = a.submission_id
                WHERE s.exam_id = q.exam_id AND a.question_id = q.id AND s.status != 'in_progress'
                  AND TRIM(COALESCE(a.answer_text, '')) != '') AS answered_count
-      FROM exam_questions q WHERE q.exam_id = ? ORDER BY q.position, q.id
+      FROM exam_questions q WHERE q.exam_id = ? AND q.question_type = 'essay' ORDER BY q.position, q.id
     `);
     return exams.map((e) => ({
       id: e.id, title: e.title, subject: e.subject, class_section: e.class_section,

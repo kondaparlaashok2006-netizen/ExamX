@@ -50,3 +50,8 @@ export function generateStrongPassword(groups = 4, size = 4) {
   }
   return parts.join('-');
 }
+
+/** Unique random password generated for a new student account (shown once, stored only as a hash). */
+export function generateStudentPassword() {
+  return generateStrongPassword(3, 4);
+}

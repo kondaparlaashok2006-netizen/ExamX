@@ -62,21 +62,25 @@ export function authenticate(db, req, nowMs) {
 /** Public profile for a user id within a role, or null if missing/inactive. */
 export function getUser(db, role, id) {
   if (role === 'admin') {
-    const r = db.prepare('SELECT id, name, username, email, college, branch FROM admins WHERE id = ?').get(id);
-    return r ? { id: r.id, role: 'admin', name: r.name, username: r.username, email: r.email || '', college: r.college || '', branch: r.branch || '' } : null;
+    const r = db.prepare('SELECT id, name, username, email, college, college_domain FROM admins WHERE id = ?').get(id);
+    return r ? { id: r.id, role: 'admin', name: r.name, username: r.username, email: r.email || '', college: r.college || '', college_domain: r.college_domain || '' } : null;
   }
   if (role === 'faculty') {
-    const r = db.prepare('SELECT id, name, email, branch, is_active FROM faculty WHERE id = ?').get(id);
+    const r = db.prepare('SELECT id, name, email, username, branch, is_active, created_by_admin_id FROM faculty WHERE id = ?').get(id);
     if (!r || !r.is_active) return null;
-    return { id: r.id, role: 'faculty', name: r.name, email: r.email, branch: r.branch || '' };
+    return {
+      id: r.id, role: 'faculty', name: r.name, email: r.email, username: r.username || '', branch: r.branch || '',
+      college_admin_id: r.created_by_admin_id,
+    };
   }
   if (role === 'student') {
-    const r = db.prepare('SELECT id, faculty_id, name, email, roll_number, branch, year, section, class_section, is_active FROM students WHERE id = ?').get(id);
+    const r = db.prepare('SELECT id, faculty_id, created_by_admin_id, name, email, roll_number, branch, year, section, class_section, is_active FROM students WHERE id = ?').get(id);
     if (!r || !r.is_active) return null;
     return {
       id: r.id, role: 'student', name: r.name, email: r.email,
-      roll_number: r.roll_number, class_section: r.class_section,
+      roll_number: r.roll_number, username: r.roll_number, class_section: r.class_section,
       branch: r.branch || '', year: r.year, section: r.section || '', faculty_id: r.faculty_id,
+      college_admin_id: r.created_by_admin_id,
     };
   }
   return null;
@@ -88,7 +92,21 @@ export function getUser(db, role, id) {
  */
 export function classLabel(branch, year, section) {
   const yearLabel = { 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' }[Number(year)] || (year ? `Year ${year}` : 'Year —');
-  return [branch || 'General', yearLabel, section || '—'].join(' · ');
+  const parts = [branch || 'General', yearLabel];
+  if (section) parts.push(section);
+  return parts.join(' · ');
+}
+
+/** The college's email domain used for generated student emails (admin-configured or derived). */
+export function collegeDomain(db, adminId = null) {
+  const a = (adminId
+    ? db.prepare('SELECT email, college, college_domain FROM admins WHERE id = ?').get(adminId)
+    : db.prepare('SELECT email, college, college_domain FROM admins ORDER BY id LIMIT 1').get()) || {};
+  const explicit = String(a.college_domain || '').trim().toLowerCase();
+  if (explicit) return explicit;
+  if (a.email && String(a.email).includes('@')) return String(a.email).split('@').pop().toLowerCase();
+  const slug = String(a.college || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return `${slug || 'college'}.edu`;
 }
 
 /** True when the faculty member teaches the given branch/year/section class (any subject). */

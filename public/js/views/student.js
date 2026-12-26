@@ -43,7 +43,7 @@ function examCard(e) {
     if (e.results_available && e.score) {
       parts.push(`
         <div class="score-row">
-          <div><div class="score-big">${esc(e.score.obtained)}<span>/ ${esc(e.score.maximum)}</span></div><div class="hint">Your score</div></div>
+          <div><div class="score-big">${esc(e.score.obtained)}<span>/ ${esc(e.score.maximum)}</span></div><div class="hint">${e.score.passed ? 'Passed' : 'Failed'} · pass mark ${esc(e.score.pass_mark)}</div></div>
           <a class="btn btn-primary" href="/student/results/${e.id}" data-link>View results ${icon('arrow-right', 15)}</a>
         </div>`);
     } else {
@@ -103,7 +103,7 @@ export async function studentDashboardView(root, ctx) {
     : `<div class="card empty-state">
         <div class="empty-ic">${icon('book', 26)}</div>
         <h3 class="empty-title">No exams assigned yet</h3>
-        <p class="empty-text">When your faculty publishes an exam for your class / section (${esc(student.class_section)}), it will appear here.</p>
+        <p class="empty-text">When your faculty publishes an exam for your branch and year (${esc(student.class_section)}), it will appear here.</p>
       </div>`;
 
   root.innerHTML = shell({
@@ -153,19 +153,51 @@ export async function studentResultView(root, ctx) {
   const sub = data.submission;
 
   const questionCards = data.questions.map((q) => {
-    const hasAnswer = q.answer_text && q.answer_text.trim().length > 0;
+    const isMcq = q.question_type === 'mcq';
+    const hasAnswer = isMcq ? !!q.selected_option : !!(q.answer_text && q.answer_text.trim().length > 0);
     const marks = q.marks_awarded;
     const tone = marks === null || marks === undefined ? 'chip-muted' : (marks >= q.max_marks ? 'chip-live' : (marks <= 0 ? 'chip-danger' : 'chip-accent'));
     const marksText = marks === null || marks === undefined ? 'Not graded' : `${marks} / ${q.max_marks}`;
+    const selected = String(q.selected_option || '').toUpperCase();
+    const correct = String(q.correct_answer || '').toUpperCase();
+    const letters = 'ABCDEF';
+    const mcqHtml = isMcq ? `
+      <div class="answer-label">Your answer <span class="label-opt">multiple choice · auto-graded</span></div>
+      <div class="mcq-verdict">
+        ${!selected
+    ? '<span class="chip chip-muted">Unanswered · 0 marks</span>'
+    : (selected === correct
+      ? `<span class="chip chip-live">Correct · ${esc(marks ?? q.max_marks)} / ${q.max_marks}</span>`
+      : `<span class="chip chip-danger">Incorrect · ${esc(marks ?? 0)} / ${q.max_marks}</span>`)}
+      </div>
+      <ul class="mcq-options-readonly">
+        ${(q.options || []).map((opt, j) => {
+    const letter = letters[j];
+    const cls = [letter === correct ? 'is-correct' : '', letter === selected ? 'is-selected' : '', letter === selected && letter !== correct ? 'is-wrong' : ''].filter(Boolean).join(' ');
+    return `
+            <li class="mcq-opt ${cls}">
+              <span class="mcq-letter">${letter}</span>
+              <span class="mcq-text">${esc(opt)}</span>
+              <span class="mcq-tags">
+                ${letter === correct ? '<span class="chip chip-live">Correct answer</span>' : ''}
+                ${letter === selected ? '<span class="chip chip-info">Your choice</span>' : ''}
+              </span>
+            </li>`;
+  }).join('')}
+      </ul>` : `
+      <div class="answer-label">Your answer</div>
+      <div class="answer-text ${hasAnswer ? '' : 'answer-empty'}">${hasAnswer ? esc(q.answer_text) : 'You did not write an answer for this question.'}</div>`;
     return `
       <article class="card result-q">
         <header class="answer-head">
           <div class="answer-no"><span class="q-dot">${q.position}</span> Question ${q.position}</div>
-          <span class="chip ${tone}">${esc(marksText)}</span>
+          <div class="answer-head-tags">
+            ${isMcq ? '<span class="chip chip-info">Multiple choice</span>' : ''}
+            <span class="chip ${tone}">${esc(marksText)}</span>
+          </div>
         </header>
         <div class="answer-q">${esc(q.question_text)}</div>
-        <div class="answer-label">Your answer</div>
-        <div class="answer-text ${hasAnswer ? '' : 'answer-empty'}">${hasAnswer ? esc(q.answer_text) : 'You did not write an answer for this question.'}</div>
+        ${mcqHtml}
         ${q.diagram_image ? `
           <div class="answer-diagram-wrap">
             <div class="answer-label">Your diagram photo</div>
@@ -193,7 +225,7 @@ export async function studentResultView(root, ctx) {
         <div>
           <div class="eyebrow">Final score</div>
           <div class="result-score">${esc(data.total_obtained)}<span class="result-score-of">/ ${esc(data.total_max)}</span></div>
-          <div class="hint">${esc(pct)}% · ${sub.auto_submitted ? `Auto-submitted (${esc(autoReasonText(sub.auto_submit_reason))})` : 'Submitted'} on ${esc(fmtDateTime(sub.submitted_at))}</div>
+          <div class="hint">${esc(pct)}% · ${data.passed ? 'Passed' : 'Failed'} (pass mark ${esc(data.pass_mark)}) · ${sub.auto_submitted ? `Auto-submitted (${esc(autoReasonText(sub.auto_submit_reason))})` : 'Submitted'} on ${esc(fmtDateTime(sub.submitted_at))}</div>
         </div>
         <div class="result-ring" style="--pct:${pct}">
           <div class="result-ring-inner"><b>${esc(pct)}%</b></div>

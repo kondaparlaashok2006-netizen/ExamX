@@ -74,9 +74,33 @@ export function reqDate(value, field, label) {
   return ms;
 }
 
-/** Normalise a short code such as a branch name or section letter: trimmed and upper-case. */
+/** Normalise a short code such as a section letter: trimmed and upper-case. */
 export function normCode(value) {
   return typeof value === 'string' ? value.trim().toUpperCase() : '';
+}
+
+/** Normalise a branch label: trimmed; short codes (CSE, IT, CSD, EEE) upper-case, names keep their casing. */
+export function normBranch(value) {
+  const v = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
+  if (!v) return '';
+  if (/^[A-Za-z]{1,5}$/.test(v)) return v.toUpperCase();
+  return v.charAt(0).toUpperCase() + v.slice(1);
+}
+
+export function reqBranch(value, field = 'branch', label = 'Branch') {
+  const v = normBranch(value);
+  if (!v) throw bad(`${label} is required.`, field);
+  if (v.length > 40) throw bad(`${label} must be at most 40 characters.`, field);
+  if (!/^[A-Za-z0-9][A-Za-z0-9 .&_-]*$/.test(v)) {
+    throw bad(`${label} may only contain letters, digits, spaces, dots, dashes, underscores or '&'.`, field);
+  }
+  return v;
+}
+
+/** Optional email: returns '' when blank, otherwise validates like reqEmail. */
+export function optEmail(value, field = 'email', label = 'Email') {
+  if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) return '';
+  return reqEmail(value, field, label);
 }
 
 /** B.Tech year: 1 (1st), 2 (2nd), 3 (3rd) or 4 (4th). */

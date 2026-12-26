@@ -15,22 +15,14 @@
  *
  * Accounts & passwords:
  *   There are NO hard-coded or preset passwords anywhere.
- *   - Administrators: one administrator account exists per branch of the college
- *     (an "IT branch" administrator, a "CSE branch" administrator, …), each with
- *     its own username (admin, admin1, admin2 …) and its own password. Boot
- *     creates the bootstrap account `admin` (no branch, no password yet); further
- *     administrators are added by the operator with
- *     `npm run admin:create -- --username admin1 --branch CSE`. Every
- *     administrator starts with `password_hash = NULL`, and the password entered
- *     at the very first sign-in becomes that account's permanent password
- *     (`password_set_at` marks the moment). Administrators are fully separate:
- *     each one manages only the faculty accounts they created, and those faculty
- *     belong to the administrator's branch.
- *   - Faculty: created by an administrator with `password_hash = NULL`; the
- *     first sign-in chooses the faculty member's own permanent password. Faculty
- *     belong to a branch and teach one or more subjects to one or more
- *     year/section classes (`faculty_assignments`). B.Tech has four years
- *     (1–4); a class is the combination branch + year + section.
+ *   - Administrators: the bootstrap account `admin` is created without a
+ *     password. New administrator accounts are created with a permanent
+ *     password through the registration page. Each administrator owns the
+ *     faculty, students, exams and reports created in their workspace.
+ *   - Faculty: created by an administrator with a branch, username and
+ *     password. They can sign in with their username or existing email address.
+ *     Faculty belong to a branch and may teach one or more subjects to one or
+ *     more year/section classes (`faculty_assignments`).
  *   - Students: belong to a branch + year + section — a shared class roster,
  *     NOT to one faculty member. Any faculty member who teaches that class can
  *     add the student, and every faculty member teaching that class sees and
@@ -59,6 +51,7 @@ CREATE TABLE IF NOT EXISTS admins (
   name            TEXT NOT NULL,
   email           TEXT,
   college         TEXT,
+  college_domain  TEXT,
   branch          TEXT,
   password_hash   TEXT,
   password_set_at TEXT,
@@ -69,6 +62,7 @@ CREATE TABLE IF NOT EXISTS faculty (
   id                  SERIAL PRIMARY KEY,
   name                TEXT NOT NULL,
   email               TEXT NOT NULL,
+  username            TEXT,
   branch              TEXT NOT NULL DEFAULT '',
   password_hash       TEXT,
   password_set_at     TEXT,
@@ -93,6 +87,7 @@ CREATE TABLE IF NOT EXISTS faculty_assignments (
 CREATE TABLE IF NOT EXISTS students (
   id              SERIAL PRIMARY KEY,
   faculty_id      INTEGER REFERENCES faculty(id),
+  created_by_admin_id INTEGER REFERENCES admins(id),
   name            TEXT NOT NULL,
   roll_number     TEXT NOT NULL,
   email           TEXT NOT NULL,
@@ -111,6 +106,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_students_email_lower ON students (lower(ema
 CREATE TABLE IF NOT EXISTS exams (
   id                    SERIAL PRIMARY KEY,
   faculty_id            INTEGER NOT NULL REFERENCES faculty(id),
+  created_by_admin_id   INTEGER REFERENCES admins(id),
   title                 TEXT NOT NULL,
   subject               TEXT NOT NULL,
   branch                TEXT NOT NULL DEFAULT '',
@@ -121,6 +117,7 @@ CREATE TABLE IF NOT EXISTS exams (
   end_at                TEXT NOT NULL,
   duration_minutes      INTEGER NOT NULL,
   violation_threshold   INTEGER NOT NULL DEFAULT 3,
+  pass_mark             DOUBLE PRECISION NOT NULL DEFAULT 0,
   status                TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'live', 'closed')),
   results_released_at   TEXT,
   published_at          TEXT,
@@ -135,6 +132,9 @@ CREATE TABLE IF NOT EXISTS exam_questions (
   position         INTEGER NOT NULL,
   question_text    TEXT NOT NULL,
   max_marks        DOUBLE PRECISION NOT NULL,
+  question_type    TEXT NOT NULL DEFAULT 'essay',
+  options          TEXT,
+  correct_answer   TEXT,
   requires_diagram INTEGER NOT NULL DEFAULT 0,
   model_answer     TEXT
 );
@@ -158,12 +158,21 @@ CREATE TABLE IF NOT EXISTS submission_answers (
   submission_id   INTEGER NOT NULL REFERENCES exam_submissions(id) ON DELETE CASCADE,
   question_id     INTEGER NOT NULL REFERENCES exam_questions(id) ON DELETE CASCADE,
   answer_text     TEXT NOT NULL DEFAULT '',
+  selected_option TEXT,
   marks_awarded   DOUBLE PRECISION,
   faculty_comment TEXT,
   diagram_image   TEXT,
   diagram_saved_at TEXT,
   updated_at      TEXT NOT NULL,
   UNIQUE (submission_id, question_id)
+);
+
+-- Individual students selected for an exam. When an exam has no rows here,
+-- it is visible to every student of its branch and year.
+CREATE TABLE IF NOT EXISTS exam_students (
+  exam_id    INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  PRIMARY KEY (exam_id, student_id)
 );
 
 CREATE TABLE IF NOT EXISTS violation_log (
@@ -214,6 +223,7 @@ const MIGRATIONS = `
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS username TEXT;
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS college TEXT;
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS branch TEXT;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS college_domain TEXT;
 ALTER TABLE admins ADD COLUMN IF NOT EXISTS password_set_at TEXT;
 ALTER TABLE admins ALTER COLUMN password_hash DROP NOT NULL;
 ALTER TABLE admins ALTER COLUMN email DROP NOT NULL;
@@ -221,15 +231,36 @@ UPDATE admins SET username = 'admin' WHERE username IS NULL AND id = (SELECT MIN
 UPDATE admins SET username = 'admin-' || id WHERE username IS NULL;
 ALTER TABLE admins ALTER COLUMN username SET NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_admins_username_lower ON admins (lower(username));
--- One administrator per branch: a branch name can only belong to one administrator.
-CREATE UNIQUE INDEX IF NOT EXISTS uq_admins_branch_lower ON admins (lower(branch)) WHERE branch IS NOT NULL AND branch <> '';
+-- Administrators represent colleges, not branches: drop the old branch-uniqueness rule.
+DROP INDEX IF EXISTS uq_admins_branch_lower;
+ALTER TABLE admins ALTER COLUMN branch DROP NOT NULL;
 
 ALTER TABLE faculty ADD COLUMN IF NOT EXISTS password_set_at TEXT;
 ALTER TABLE faculty ADD COLUMN IF NOT EXISTS branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE faculty ADD COLUMN IF NOT EXISTS username TEXT;
 ALTER TABLE faculty ALTER COLUMN password_hash DROP NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_faculty_username_lower
+  ON faculty (lower(username)) WHERE username IS NOT NULL AND username <> '';
 -- Faculty created before branches existed belong to the original administrator.
 UPDATE faculty SET created_by_admin_id = (SELECT MIN(id) FROM admins) WHERE created_by_admin_id IS NULL;
 CREATE INDEX IF NOT EXISTS idx_faculty_branch ON faculty (lower(branch));
+
+-- College ownership for every student and exam: each administrator sees only
+-- the faculty, students and tests belonging to their own college.
+ALTER TABLE students ADD COLUMN IF NOT EXISTS created_by_admin_id INTEGER REFERENCES admins(id);
+ALTER TABLE exams ADD COLUMN IF NOT EXISTS created_by_admin_id INTEGER REFERENCES admins(id);
+UPDATE students SET created_by_admin_id = COALESCE(
+  (SELECT f.created_by_admin_id FROM faculty f WHERE f.id = students.faculty_id),
+  (SELECT id FROM admins WHERE password_hash IS NOT NULL ORDER BY id LIMIT 1),
+  (SELECT MIN(id) FROM admins)
+) WHERE created_by_admin_id IS NULL;
+UPDATE exams SET created_by_admin_id = COALESCE(
+  (SELECT f.created_by_admin_id FROM faculty f WHERE f.id = exams.faculty_id),
+  (SELECT id FROM admins WHERE password_hash IS NOT NULL ORDER BY id LIMIT 1),
+  (SELECT MIN(id) FROM admins)
+) WHERE created_by_admin_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_students_admin ON students (created_by_admin_id);
+CREATE INDEX IF NOT EXISTS idx_exams_admin ON exams (created_by_admin_id);
 
 ALTER TABLE students ADD COLUMN IF NOT EXISTS password_set_at TEXT;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS branch TEXT NOT NULL DEFAULT '';
@@ -250,11 +281,21 @@ ALTER TABLE exams ADD COLUMN IF NOT EXISTS branch TEXT NOT NULL DEFAULT '';
 ALTER TABLE exams ADD COLUMN IF NOT EXISTS year INTEGER;
 ALTER TABLE exams ADD COLUMN IF NOT EXISTS section TEXT;
 ALTER TABLE exams ALTER COLUMN class_section SET DEFAULT '';
+ALTER TABLE exams ADD COLUMN IF NOT EXISTS pass_mark DOUBLE PRECISION;
+UPDATE exams e SET pass_mark = COALESCE(
+  (SELECT SUM(q.max_marks) FROM exam_questions q WHERE q.exam_id = e.id), 0
+) * 0.4 WHERE pass_mark IS NULL;
+ALTER TABLE exams ALTER COLUMN pass_mark SET DEFAULT 0;
+ALTER TABLE exams ALTER COLUMN pass_mark SET NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_exams_class ON exams (lower(branch), year, lower(section));
 
+ALTER TABLE exam_questions ADD COLUMN IF NOT EXISTS question_type TEXT NOT NULL DEFAULT 'essay';
+ALTER TABLE exam_questions ADD COLUMN IF NOT EXISTS options TEXT;
+ALTER TABLE exam_questions ADD COLUMN IF NOT EXISTS correct_answer TEXT;
 ALTER TABLE exam_questions ADD COLUMN IF NOT EXISTS requires_diagram INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE exam_questions ADD COLUMN IF NOT EXISTS model_answer TEXT;
 
+ALTER TABLE submission_answers ADD COLUMN IF NOT EXISTS selected_option TEXT;
 ALTER TABLE submission_answers ADD COLUMN IF NOT EXISTS diagram_image TEXT;
 ALTER TABLE submission_answers ADD COLUMN IF NOT EXISTS diagram_saved_at TEXT;
 
@@ -329,8 +370,8 @@ const BOOT_LOCK_KEY = 1163411790;
  *
  * Boot makes sure the bootstrap administrator account (`admin`) exists. It
  * starts with no password: the first person to sign in as `admin` sets it.
- * Other administrators (one per branch) are added with scripts/create-admin.js
- * and are completely independent of `admin` and of each other.
+ * Other administrators are registered with their own permanent credentials
+ * and remain isolated from the bootstrap account and each other.
  */
 export function openDb(target, { url } = {}) {
   let config;
@@ -374,8 +415,8 @@ export function openDb(target, { url } = {}) {
         if (hasRows) db.exec(LEGACY_BACKFILL);
       }
 
-      // Ensure the bootstrap administrator account exists — with no password.
-      const existing = db.prepare('SELECT id FROM admins WHERE lower(username) = ?').get(ADMIN_USERNAME);
+      // Boot creates the bootstrap administrator only when the admins table is empty.
+      const existing = db.prepare('SELECT id FROM admins LIMIT 1').get();
       if (!existing) {
         db.prepare('INSERT INTO admins (username, name, email, college, branch, password_hash, created_at) VALUES (?, ?, NULL, NULL, NULL, NULL, ?)')
           .run(ADMIN_USERNAME, 'ExamX Administrator', new Date().toISOString());

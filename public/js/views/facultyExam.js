@@ -1,8 +1,8 @@
-import { api } from '../api.js';
+import { api, apiDownload } from '../api.js';
 import { navigate } from '../core.js';
 import {
   autoReasonText, backLink, confirmDialog, emptyBlock, esc, examStatusChip, fmtDateTime, fmtDuration, fmtRelative,
-  fmtWindow, icon, initials, loadingBlock, progressBar, shell, toast,
+  fmtWindow, icon, initials, loadingBlock, progressBar, shell, toast, yearLabel,
 } from '../ui.js';
 
 function metaItem(ic, label, value, hint = '') {
@@ -176,7 +176,11 @@ export async function facultyExamView(root, ctx) {
             ${metaItem('calendar', 'Exam window', fmtWindow(exam.start_at, exam.end_at), windowHint(exam))}
             ${metaItem('clock', 'Duration per attempt', fmtDuration(exam.duration_minutes), 'Capped by the window close time')}
             ${metaItem('shield', 'Violation threshold', `${exam.violation_threshold} violation${exam.violation_threshold === 1 ? '' : 's'}`, 'Auto-submits when the limit is reached')}
-            ${metaItem('file', 'Questions & marks', `${data.questions.length} question${data.questions.length === 1 ? '' : 's'} · ${data.total_marks} marks`, exam.status === 'draft' ? 'Visible after publishing' : `Published ${fmtDateTime(exam.published_at)}`)}
+            ${metaItem('file', 'Questions & marks', `${data.questions.length} question${data.questions.length === 1 ? '' : 's'} · ${data.total_marks} total · ${exam.pass_mark} to pass`, exam.status === 'draft' ? 'Visible after publishing' : `Published ${fmtDateTime(exam.published_at)}`)}
+            ${metaItem('users', 'Audience', data.audience.mode === 'selected'
+    ? `${data.audience.target_count} selected student${data.audience.target_count === 1 ? '' : 's'}`
+    : `All ${data.audience.eligible_count} student${data.audience.eligible_count === 1 ? '' : 's'} in ${exam.branch} · ${yearLabel(exam.year)}`,
+    data.audience.mode === 'selected' ? `Only selected ${exam.branch} ${yearLabel(exam.year)} students see this test` : 'Everyone in this branch and year sees it')}
           </div>
           ${exam.status === 'draft' ? `
             <div class="notice notice-info mt-16">${icon('info', 18)}<div>This exam is a <b>draft</b> — students cannot see it. Publish it to make it available in its window.</div></div>` : ''}
@@ -198,6 +202,9 @@ export async function facultyExamView(root, ctx) {
             <div>
               <h2 class="card-title">Submissions <span class="count-badge">${data.submissions.length}</span></h2>
               <p class="card-sub">Open a submission to read the full answers, the timestamped violation log and enter marks per question.</p>
+            </div>
+            <div class="card-head-actions">
+              ${data.submissions.length ? `<button type="button" class="btn btn-sm btn-secondary" id="download-results">${icon('file', 15)} Download results (Excel)</button>` : ''}
             </div>
           </div>
           ${subsTable}
@@ -263,6 +270,14 @@ export async function facultyExamView(root, ctx) {
         toast('Draft deleted.', 'success');
         navigate('/faculty');
       } catch (err) { toast(err.message, 'error'); busy = false; }
+    });
+
+    const downloadBtn = root.querySelector('#download-results');
+    if (downloadBtn) downloadBtn.addEventListener('click', async () => {
+      downloadBtn.disabled = true;
+      try {
+        await apiDownload('GET', `/api/faculty/exams/${examId}/results.xlsx`, undefined, `exam-${examId}-results.xlsx`);
+      } catch (err) { toast(err.message, 'error'); } finally { downloadBtn.disabled = false; }
     });
 
     const releaseBtn = root.querySelector('#release-btn');

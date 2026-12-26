@@ -16,7 +16,7 @@ export async function gradingView(root, ctx) {
   window.addEventListener('beforeunload', onBeforeUnload);
   ctx.onCleanup(() => window.removeEventListener('beforeunload', onBeforeUnload));
 
-  const answerFor = (qid) => detail.answers.find((a) => a.question_id === qid) || { question_id: qid, answer_text: '', marks_awarded: null, faculty_comment: null, diagram_image: null, diagram_saved_at: null };
+  const answerFor = (qid) => detail.answers.find((a) => a.question_id === qid) || { question_id: qid, answer_text: '', selected_option: null, marks_awarded: null, faculty_comment: null, diagram_image: null, diagram_saved_at: null };
 
   function diagramBlock(q, ans) {
     if (ans.diagram_image) {
@@ -35,32 +35,69 @@ export async function gradingView(root, ctx) {
     return '';
   }
 
+  function mcqBlock(q, ans) {
+    const letters = 'ABCDEF';
+    const selected = String(ans.selected_option || '').toUpperCase();
+    const correct = String(q.correct_answer || '').toUpperCase();
+    const isCorrect = !!selected && selected === correct;
+    const optionsHtml = (q.options || []).map((opt, j) => {
+      const letter = letters[j];
+      const cls = [
+        letter === correct ? 'is-correct' : '',
+        letter === selected ? 'is-selected' : '',
+        letter === selected && !isCorrect ? 'is-wrong' : '',
+      ].filter(Boolean).join(' ');
+      return `
+        <li class="mcq-opt ${cls}">
+          <span class="mcq-letter">${letter}</span>
+          <span class="mcq-text">${esc(opt)}</span>
+          <span class="mcq-tags">
+            ${letter === correct ? '<span class="chip chip-live">Correct answer</span>' : ''}
+            ${letter === selected ? `<span class="chip ${isCorrect ? 'chip-live' : 'chip-danger'}">Student chose this</span>` : ''}
+          </span>
+        </li>`;
+    }).join('');
+    const verdict = !selected
+      ? '<span class="chip chip-muted">Unanswered · 0 marks</span>'
+      : (isCorrect
+        ? `<span class="chip chip-live">Correct · ${esc(ans.marks_awarded ?? q.max_marks)} / ${q.max_marks}</span>`
+        : `<span class="chip chip-danger">Incorrect · ${esc(ans.marks_awarded ?? 0)} / ${q.max_marks}</span>`);
+    return `
+      <div class="answer-label">Student’s answer <span class="label-opt">multiple choice · auto-graded</span></div>
+      <div class="mcq-verdict">${verdict}</div>
+      <ul class="mcq-options-readonly">${optionsHtml}</ul>
+      <div class="hint">Scored automatically against the saved correct answer (${esc(correct || '—')}). Wrong and unanswered multiple-choice questions score 0; there is no negative marking.</div>`;
+  }
+
   function answerCard(q, ans, locked) {
+    const isMcq = q.question_type === 'mcq';
     const hasAnswer = ans.answer_text && ans.answer_text.trim().length > 0;
     const marksVal = ans.marks_awarded === null || ans.marks_awarded === undefined ? '' : String(ans.marks_awarded);
     return `
-      <article class="card answer-card" data-qid="${q.id}" data-max="${q.max_marks}">
+      <article class="card answer-card" data-qid="${q.id}" data-max="${q.max_marks}" data-type="${isMcq ? 'mcq' : 'essay'}">
         <header class="answer-head">
           <div class="answer-no"><span class="q-dot">${q.position}</span> Question ${q.position}</div>
           <div class="answer-head-tags">
+            ${isMcq ? '<span class="chip chip-info">Multiple choice · auto-graded</span>' : '<span class="chip chip-muted">Essay · manual grading</span>'}
             ${q.requires_diagram ? `<span class="chip chip-accent">${icon('camera', 12)} Diagram photo required</span>` : ''}
             <div class="answer-max">Max ${q.max_marks} mark${q.max_marks === 1 ? '' : 's'}</div>
           </div>
         </header>
         <div class="answer-q">${esc(q.question_text)}</div>
-        ${q.model_answer ? `
+        ${!isMcq && q.model_answer ? `
         <details class="answer-model">
           <summary>Model / correct answer (your reference — not shown to students)</summary>
           <div class="answer-model-text">${esc(q.model_answer)}</div>
         </details>` : ''}
+        ${isMcq ? mcqBlock(q, ans) : `
         <div class="answer-label">Student’s answer</div>
         <div class="answer-text ${hasAnswer ? '' : 'answer-empty'}">${hasAnswer ? esc(ans.answer_text) : 'No answer was written for this question.'}</div>
-        ${diagramBlock(q, ans)}
+        ${diagramBlock(q, ans)}`}
         <div class="grade-grid">
           <div class="field grade-marks">
-            <label class="label" for="marks-${q.id}">Marks awarded</label>
+            <label class="label" for="marks-${q.id}">Marks awarded${isMcq ? ' <span class="label-opt">(auto-calculated)</span>' : ''}</label>
             <div class="marks-input">
-              <input class="input grade-input" id="marks-${q.id}" type="number" inputmode="decimal" min="0" max="${q.max_marks}" step="0.5" placeholder="—" value="${esc(marksVal)}" ${locked ? 'disabled' : ''} aria-label="Marks for question ${q.position}">
+              <input class="input grade-input" id="marks-${q.id}" type="number" inputmode="decimal" min="0" max="${q.max_marks}" step="0.5" placeholder="—" value="${esc(marksVal)}" ${(locked || isMcq) ? 'disabled' : ''} aria-label="Marks for question ${q.position}">
               <span class="marks-of">/ ${q.max_marks}</span>
             </div>
             <div class="field-error" id="err-${q.id}" hidden></div>

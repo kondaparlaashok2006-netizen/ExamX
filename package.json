@@ -20,6 +20,12 @@
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.4",
-    "pg": "^8.23.1"
+    "mammoth": "^1.13.1",
+    "pdf-parse": "^1.1.1",
+    "pg": "^8.23.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
   }
 }

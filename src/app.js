@@ -9,6 +9,7 @@ import { registerAdminRoutes } from './routes/admin.js';
 import { registerAssistantRoutes } from './routes/assistant.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerFacultyRoutes } from './routes/faculty.js';
+import { registerReportRoutes } from './routes/reports.js';
 import { registerStudentRoutes } from './routes/student.js';
 import { serveStatic } from './static.js';
 import { HttpError } from './util.js';
@@ -65,7 +66,10 @@ async function handleApi(req, res, url, { router, db, now, quiet }) {
     const match = router.match(method, url.pathname);
     if (!match) throw new HttpError(404, 'NOT_FOUND', 'Endpoint not found.');
     ctx.params = match.params;
-    if (method !== 'GET') ctx.body = await readJsonBody(req);
+    if (method !== 'GET') {
+      const upload = url.pathname.includes('/import') || url.pathname.includes('/diagram/');
+      ctx.body = await readJsonBody(req, upload ? 12 * 1024 * 1024 : 1024 * 1024);
+    }
     ctx.user = authenticate(db, req, nowMs);
 
     for (const handler of match.handlers) await handler(ctx);
@@ -106,6 +110,7 @@ export function createApp({
   registerAdminRoutes(router, deps);
   registerFacultyRoutes(router, deps);
   registerStudentRoutes(router, deps);
+  registerReportRoutes(router, deps);
   registerAssistantRoutes(router, deps);
 
   /**

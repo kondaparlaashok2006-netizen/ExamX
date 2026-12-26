@@ -2,7 +2,7 @@ import { verifyPassword, hashPassword } from '../crypto.js';
 import { clearSessionCookie, createSession, destroyRequestSession, setSessionCookie } from '../auth.js';
 import { ADMIN_USERNAME } from '../db.js';
 import { json } from '../http.js';
-import { bodyOf, HttpError, iso } from '../util.js';
+import { bodyOf, HttpError, iso, reqPassword, reqString } from '../util.js';
 
 const ROLES = ['admin', 'faculty', 'student'];
 const TABLES = { admin: 'admins', faculty: 'faculty', student: 'students' };
@@ -31,7 +31,7 @@ function checkBrake(key, nowMs) {
   }
 }
 
-/** The identifier field is `email` for faculty/students and `username` (accepted as `email` too) for the admin. */
+/** The identifier field is `username` for admins/faculty and roll number or email for students. */
 function identifierOf(body) {
   const raw = typeof body.username === 'string' ? body.username
     : typeof body.email === 'string' ? body.email
@@ -41,31 +41,74 @@ function identifierOf(body) {
 
 function profileOf(role, user) {
   if (role === 'admin') {
-    return { id: user.id, role, name: user.name, username: user.username, email: user.email || '', college: user.college || '', branch: user.branch || '' };
+    return {
+      id: user.id, role, name: user.name, username: user.username, email: user.email || '',
+      college: user.college || '', college_domain: user.college_domain || '',
+    };
   }
   if (role === 'student') {
     return {
       id: user.id, role, name: user.name, email: user.email,
-      roll_number: user.roll_number, class_section: user.class_section,
+      roll_number: user.roll_number, username: user.roll_number, class_section: user.class_section,
       branch: user.branch || '', year: user.year, section: user.section || '', faculty_id: user.faculty_id,
     };
   }
-  return { id: user.id, role, name: user.name, email: user.email, branch: user.branch || '' };
+  return { id: user.id, role, name: user.name, email: user.email, username: user.username || '', branch: user.branch || '' };
 }
 
 export function registerAuthRoutes(router, { db, now }) {
+  /* ------------------------------------------------------- Create New Admin */
+
+  /**
+   * Create a new administrator account for a new college.
+   *
+   * Every administrator owns one college workspace: unique username, a password
+   * chosen at creation (stored as a salted hash; there is no change-password
+   * flow for administrators), and a college name. The new administrator is
+   * signed in immediately and only ever sees the faculty, students, tests and
+   * reports created inside their own college.
+   */
+  router.post('/api/auth/admin/register', (ctx) => {
+    const body = bodyOf(ctx);
+    const college = reqString(body.college, 'college', 'College name', { max: 120 });
+    const name = reqString(body.name, 'name', 'Your name', { max: 80 });
+    const usernameRaw = typeof body.username === 'string' ? body.username.trim() : '';
+    if (!usernameRaw) throw new HttpError(400, 'VALIDATION_ERROR', 'Username is required.', { field: 'username' });
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,39}$/.test(usernameRaw)) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'Username must be 3–40 characters: letters, digits, dots, dashes or underscores, starting with a letter or digit.', { field: 'username' });
+    }
+    const username = usernameRaw;
+    const password = reqPassword(body.password, 'password', 'Password');
+    const confirm = typeof body.confirm_password === 'string' ? body.confirm_password
+      : typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+    if (!confirm) throw new HttpError(400, 'VALIDATION_ERROR', 'Confirm the password.', { field: 'confirm_password' });
+    if (confirm !== password) throw new HttpError(400, 'PASSWORD_MISMATCH', 'The two passwords do not match. Please re-enter them.', { field: 'confirm_password' });
+
+    const existing = db.prepare('SELECT id FROM admins WHERE lower(username) = lower(?)').get(username);
+    if (existing) throw new HttpError(409, 'USERNAME_TAKEN', 'That administrator username is already taken. Choose a unique username.', { field: 'username' });
+
+    const nowMs = now();
+    const ts = iso(nowMs);
+    const slug = college.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const domain = `${slug || 'college'}.edu`;
+    const res = db.prepare(`
+      INSERT INTO admins (username, name, email, college, college_domain, branch, password_hash, password_set_at, created_at)
+      VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, ?)
+    `).run(username, name, college, domain, hashPassword(password), ts, ts);
+    const row = db.prepare('SELECT * FROM admins WHERE id = ?').get(Number(res.lastInsertRowid));
+    const token = createSession(db, 'admin', row.id, nowMs);
+    setSessionCookie(ctx.res, token);
+    return json(ctx.res, 201, { user: profileOf('admin', row), first_login: false, server_now: nowMs });
+  });
+
   /* --------------------------------------------------------------- sign in */
 
   /**
    * Sign in for any role.
    *
-   * First sign-in of an account: every account is created without a password
-   * (`password_hash IS NULL`). The first time it signs in with a password of at
-   * least 8 characters, that password is saved as the account's permanent
-   * password — provided it is confirmed (`confirm_password`). If no confirmation
-   * was sent the server answers 409 PASSWORD_SETUP_REQUIRED so the client can
-   * ask for it. From then on the saved password is required; there is no way to
-   * put the account back into the "first sign-in" state.
+   * Accounts that still have a NULL password hash (the bootstrap admin and
+   * legacy accounts) can set it once at first sign-in after confirmation.
+   * Newly registered admins and faculty already have their permanent password.
    */
   router.post('/api/auth/:role/login', (ctx) => {
     const role = String(ctx.params.role || '').toLowerCase();
@@ -78,8 +121,8 @@ export function registerAuthRoutes(router, { db, now }) {
       : typeof body.confirmPassword === 'string' ? body.confirmPassword : undefined;
     if (!identifier || !password) {
       const msg = role === 'admin' ? 'Enter the administrator username and password.'
-        : role === 'student' ? 'Enter your college email (or roll number) and password.'
-          : 'Enter your email address and password.';
+        : role === 'student' ? 'Enter your roll number (username) or college email and password.'
+          : 'Enter your faculty username or email address and password.';
       throw new HttpError(400, 'VALIDATION_ERROR', msg);
     }
 
@@ -90,28 +133,32 @@ export function registerAuthRoutes(router, { db, now }) {
     const badCredentials = () => new HttpError(
       401,
       'INVALID_CREDENTIALS',
-      role === 'admin' ? 'Incorrect username or password.' : 'Incorrect email or password.',
+      role === 'admin' ? 'Incorrect username or password.'
+        : role === 'student' ? 'Incorrect roll number/email or password.' : 'Incorrect username/email or password.',
     );
 
-    // Administrators sign in with their own username (admin, admin1, admin2 …).
-    let user = role === 'admin'
-      ? db.prepare('SELECT * FROM admins WHERE lower(username) = ?').get(identifier)
-      : db.prepare(`SELECT * FROM ${TABLES[role]} WHERE email = ?`).get(identifier);
-
-    // Students may also sign in with their roll number. Roll numbers are unique
-    // per faculty only, so when several students share one, the password decides.
-    if (!user && role === 'student' && !identifier.includes('@')) {
-      const candidates = db.prepare('SELECT * FROM students WHERE lower(roll_number) = ?').all(identifier);
-      if (candidates.length === 1) {
-        user = candidates[0];
-      } else if (candidates.length > 1) {
-        const matched = candidates.filter((c) => c.password_hash && verifyPassword(password, c.password_hash));
-        if (matched.length === 1) {
-          user = matched[0];
-        } else {
-          throw new HttpError(409, 'AMBIGUOUS_ROLL', 'More than one student matches this roll number. Please sign in with your college email.');
+    // One college has exactly one administrator account; it signs in with its username.
+    // Students sign in with their username (= roll number) or their college email.
+    let user;
+    if (role === 'admin') {
+      user = db.prepare('SELECT * FROM admins WHERE lower(username) = ?').get(identifier);
+    } else if (role === 'student') {
+      user = db.prepare('SELECT * FROM students WHERE lower(email) = ?').get(identifier);
+      if (!user && !identifier.includes('@')) {
+        const candidates = db.prepare('SELECT * FROM students WHERE lower(roll_number) = ?').all(identifier);
+        if (candidates.length === 1) {
+          user = candidates[0];
+        } else if (candidates.length > 1) {
+          const matched = candidates.filter((c) => c.password_hash && verifyPassword(password, c.password_hash));
+          if (matched.length === 1) user = matched[0];
+          else if (matched.length > 1) throw new HttpError(409, 'AMBIGUOUS_ROLL', 'More than one student matches this roll number. Please sign in with your college email.');
+          // No match: fall through to the normal invalid-credentials error.
         }
       }
+    } else if (identifier.includes('@')) {
+      user = db.prepare('SELECT * FROM faculty WHERE lower(email) = ?').get(identifier);
+    } else {
+      user = db.prepare('SELECT * FROM faculty WHERE lower(username) = ?').get(identifier);
     }
 
     if (!user) {
